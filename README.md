@@ -42,6 +42,10 @@ Plus `always_on_level`, `kettle_boils_today`, `ev_peak_energy_today`, `cost_toda
 
 Add the `energy_today` sensors to Home Assistant's Energy dashboard as individual devices to see the breakdown there.
 
+### Monitoring
+
+Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another heartbeat service). After every poll Wattson calls it with `status=up`, or `status=down` when the newest meter reading is older than `max_lag_minutes` (default 30) or the poll failed. If Wattson stops, the calls stop and the monitor alerts.
+
 ## Limits
 
 - Octopus telemetry arrives a few minutes late, and Wattson waits another 10 minutes so each reading has context on both sides. Sensors trail real time by roughly 15 minutes.

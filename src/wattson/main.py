@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config
+from . import config, heartbeat
 from .allocate import run
 from .homeassistant import HomeAssistant
 from .ledger import Ledger
@@ -39,15 +39,19 @@ class Buffer:
         return max(self.samples) if self.samples else None
 
 
-def cycle(s, octo: Octopus, ha: HomeAssistant, ledger: Ledger, pub: Publisher, rates: Rates, buf: Buffer) -> None:
+def cycle(
+    s, octo: Octopus, ha: HomeAssistant, ledger: Ledger, pub: Publisher, rates: Rates, buf: Buffer
+) -> float | None:
+    """Run one poll. Returns the age of the newest meter reading in minutes, or None if there are none."""
     tz = ZoneInfo(s.timezone)
     now = datetime.now(UTC)
     fetch_from = (buf.end - OVERLAP) if buf.end else (now - BUFFER)
     samples = buf.extend(octo.telemetry(fetch_from, now), now)
     if not samples:
         log.info("No readings yet")
-        return
+        return None
     start = samples[0].at
+    lag = (now - samples[-1].at).total_seconds() / 60
 
     known = ha.known_series(s.known_loads, start - timedelta(hours=1), now)
     allocations, events, floor = run(samples, known, s.always_on_w or ledger.state.floor_w, s.rules, tz)
@@ -66,10 +70,10 @@ def cycle(s, octo: Octopus, ha: HomeAssistant, ledger: Ledger, pub: Publisher, r
     power_now = {c: sum(a.parts.get(c, 0.0) for a in recent) / max(1, len(recent)) for c in s.categories}
     day = ledger.state.today
     if day is not None:
-        lag = (now - samples[-1].at).total_seconds() / 60
         pub.publish(day, power_now, ledger.state.floor_w or floor, lag, s.tariff.standing_p_per_day)
     ledger.save()
     log.info("Added %d readings up to %s; %d events in window", added, settle.isoformat(), len(events))
+    return lag
 
 
 def main() -> None:
@@ -106,9 +110,12 @@ def main() -> None:
             if datetime.now(UTC).date() != rates_day and octo.tariff_code:
                 rates.update(fetch_rates(octo.http, octo.tariff_code, datetime.now(UTC) - timedelta(days=2)))
                 rates_day = datetime.now(UTC).date()
-            cycle(s, octo, ha, ledger, pub, rates, buf)
-        except Exception:  # noqa: BLE001 - keep the service alive; next poll retries
+            lag = cycle(s, octo, ha, ledger, pub, rates, buf)
+            ok, msg = heartbeat.status(lag, s.max_lag_minutes)
+            heartbeat.beat(octo.http, s.heartbeat_url, ok, msg, lag)
+        except Exception as e:  # noqa: BLE001 - keep the service alive; next poll retries
             log.exception("Poll failed")
+            heartbeat.beat(octo.http, s.heartbeat_url, False, f"Poll failed: {type(e).__name__}")
         for _ in range(s.poll_minutes * 60):
             if stop:
                 break

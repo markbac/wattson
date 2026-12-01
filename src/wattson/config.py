@@ -70,6 +70,8 @@ class Settings:
     state_dir: Path = Path("/data")
     topic_prefix: str = "wattson"
     discovery_prefix: str = "homeassistant"
+    heartbeat_url: str | None = None  # e.g. an Uptime Kuma push URL; contains a token, so set it in .env
+    max_lag_minutes: float = 30
 
     @property
     def categories(self) -> list[str]:
@@ -113,4 +115,6 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
         state_dir=Path(os.environ.get("WATTSON_STATE_DIR", "/data")),
         topic_prefix=raw.get("topic_prefix", "wattson"),
         discovery_prefix=raw.get("discovery_prefix", "homeassistant"),
+        heartbeat_url=_env("WATTSON_HEARTBEAT_URL", required=False) or None,
+        max_lag_minutes=float(raw.get("max_lag_minutes", 30)),
     )
