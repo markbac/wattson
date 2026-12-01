@@ -6,20 +6,20 @@ readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
 dependencies = [
-  "httpx>=0.27,<1",
-  "paho-mqtt>=2.1,<3",
-  "pyyaml>=6.0,<7",
-  "tzdata>=2024.1",
+  "httpx>=0.29.0,<1",
+  "paho-mqtt>=2.2.0,<3",
+  "pyyaml>=6.0.4,<7",
+  "tzdata>=2026.6",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.6"]
+dev = ["pytest>=9.2.0", "ruff>=0.17.6"]
 
 [project.scripts]
 wattson = "wattson.main:main"
 
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
