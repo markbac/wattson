@@ -1,0 +1,155 @@
+"""Publish results to Home Assistant through MQTT discovery."""
+
+from __future__ import annotations
+
+import json
+import logging
+
+import paho.mqtt.client as mqtt
+
+from . import __version__
+from .config import Settings
+from .ledger import Day
+
+log = logging.getLogger(__name__)
+
+LABELS = {
+    "always_on": "Always-on",
+    "background": "Background",
+    "cooking": "Cooking",
+    "kettle": "Kettle",
+    "late_night": "Late-night load",
+    "unidentified": "Unidentified",
+    "ev": "Car charging",
+}
+
+
+def label(category: str) -> str:
+    return LABELS.get(category, category.replace("_", " ").title())
+
+
+class Publisher:
+    def __init__(self, s: Settings):
+        self.s = s
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="wattson")
+        if s.mqtt_user:
+            self.client.username_pw_set(s.mqtt_user, s.mqtt_password)
+        self.client.will_set(self._t("status"), "offline", retain=True)
+
+    def _t(self, *parts: str) -> str:
+        return "/".join((self.s.topic_prefix, *parts))
+
+    def connect(self) -> None:
+        self.client.connect(self.s.mqtt_host, self.s.mqtt_port)
+        self.client.loop_start()
+        self.client.publish(self._t("status"), "online", retain=True)
+        self._discovery()
+
+    def close(self) -> None:
+        self.client.publish(self._t("status"), "offline", retain=True)
+        self.client.loop_stop()
+        self.client.disconnect()
+
+    def _device(self) -> dict:
+        return {"identifiers": ["wattson"], "name": "Wattson", "manufacturer": "wattson", "sw_version": __version__}
+
+    def _sensor(self, uid: str, name: str, state_topic: str, **extra) -> None:
+        cfg = {
+            "unique_id": f"wattson_{uid}",
+            "object_id": f"wattson_{uid}",
+            "name": name,
+            "state_topic": state_topic,
+            "availability_topic": self._t("status"),
+            "device": self._device(),
+            **extra,
+        }
+        self.client.publish(f"{self.s.discovery_prefix}/sensor/wattson/{uid}/config", json.dumps(cfg), retain=True)
+
+    def _discovery(self) -> None:
+        for cat in self.s.categories:
+            name = label(cat)
+            self._sensor(
+                f"{cat}_power",
+                f"{name} power",
+                self._t(cat, "power"),
+                device_class="power",
+                unit_of_measurement="W",
+                state_class="measurement",
+            )
+            self._sensor(
+                f"{cat}_energy_today",
+                f"{name} energy today",
+                self._t(cat, "energy_today"),
+                device_class="energy",
+                unit_of_measurement="kWh",
+                state_class="total_increasing",
+            )
+            self._sensor(
+                f"{cat}_cost_today",
+                f"{name} cost today",
+                self._t(cat, "cost_today"),
+                device_class="monetary",
+                unit_of_measurement="GBP",
+                state_class="total",
+            )
+        self._sensor(
+            "always_on_level",
+            "Always-on level",
+            self._t("always_on_level"),
+            device_class="power",
+            unit_of_measurement="W",
+            state_class="measurement",
+        )
+        self._sensor(
+            "kettle_boils_today",
+            "Kettle boils today",
+            self._t("kettle_boils_today"),
+            state_class="total_increasing",
+            icon="mdi:kettle",
+        )
+        self._sensor(
+            "ev_peak_energy_today",
+            "Car charging at peak rate today",
+            self._t("ev_peak_energy_today"),
+            device_class="energy",
+            unit_of_measurement="kWh",
+            state_class="total_increasing",
+        )
+        self._sensor(
+            "cost_today",
+            "Electricity cost today",
+            self._t("cost_today"),
+            device_class="monetary",
+            unit_of_measurement="GBP",
+            state_class="total",
+        )
+        self._sensor(
+            "data_lag",
+            "Data lag",
+            self._t("data_lag"),
+            unit_of_measurement="min",
+            state_class="measurement",
+            icon="mdi:timer-sand",
+            entity_category="diagnostic",
+        )
+        self._sensor(
+            "events_today",
+            "Events today",
+            self._t("events", "state"),
+            json_attributes_topic=self._t("events", "attributes"),
+            icon="mdi:format-list-bulleted",
+        )
+
+    def publish(self, day: Day, power_now: dict[str, float], floor_w: float, lag_min: float, standing_p: float) -> None:
+        pub = self.client.publish
+        for cat in self.s.categories:
+            pub(self._t(cat, "power"), round(power_now.get(cat, 0.0)), retain=True)
+            pub(self._t(cat, "energy_today"), round(day.kwh.get(cat, 0.0), 3), retain=True)
+            pub(self._t(cat, "cost_today"), round(day.pence.get(cat, 0.0) / 100, 2), retain=True)
+        pub(self._t("always_on_level"), round(floor_w), retain=True)
+        pub(self._t("kettle_boils_today"), len(day.kettle_starts), retain=True)
+        pub(self._t("ev_peak_energy_today"), round(day.ev_peak_kwh, 3), retain=True)
+        pub(self._t("cost_today"), round((sum(day.pence.values()) + standing_p) / 100, 2), retain=True)
+        pub(self._t("data_lag"), round(lag_min, 1), retain=True)
+        pub(self._t("events", "state"), len(day.events), retain=True)
+        pub(self._t("events", "attributes"), json.dumps({"events": day.events[-20:]}), retain=True)

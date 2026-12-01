@@ -1,0 +1,116 @@
+"""Configuration: secrets come from environment variables, everything else from a YAML file."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+# Categories every install has. Known loads (plugs, chargers) can add more.
+BASE_CATEGORIES = ["always_on", "background", "cooking", "kettle", "late_night", "unidentified", "ev"]
+
+
+@dataclass(slots=True)
+class KnownLoad:
+    """A Home Assistant power sensor whose watts are assigned straight to a category."""
+
+    entity_id: str
+    category: str
+    unit: str = "W"  # "W" or "kW"
+
+
+@dataclass(slots=True)
+class Rules:
+    """Thresholds for classifying switch-on events. Defaults fit a typical UK kitchen."""
+
+    min_step_w: float = 600
+    ev_min_w: float = 5500
+    kettle_min_w: float = 2420
+    kettle_max_w: float = 3400
+    kettle_min_s: float = 60
+    kettle_max_s: float = 300
+    late_night_min_w: float = 2100
+    late_night_min_s: float = 480
+    late_night_hours: tuple[int, int] = (22, 1)  # local hours, wraps midnight
+    cooking_min_w: float = 900
+    cooking_max_s: float = 1200
+    cooking_hours: tuple[int, int] = (6, 23)
+
+
+@dataclass(slots=True)
+class Tariff:
+    """Fallback time-of-day tariff, used when the Octopus rates API returns nothing."""
+
+    peak_p: float = 35.85
+    offpeak_p: float = 6.6
+    offpeak_start: str = "23:30"
+    offpeak_end: str = "05:30"
+    standing_p_per_day: float = 44.85
+
+
+@dataclass(slots=True)
+class Settings:
+    octopus_api_key: str
+    octopus_account: str
+    ha_url: str
+    ha_token: str
+    mqtt_host: str
+    mqtt_port: int = 1883
+    mqtt_user: str | None = None
+    mqtt_password: str | None = None
+    timezone: str = "Europe/London"
+    poll_minutes: int = 5
+    settle_minutes: int = 10  # only finalise samples this old, so context exists on both sides
+    always_on_w: float | None = None  # None = learn it from the data
+    known_loads: list[KnownLoad] = field(default_factory=list)
+    rules: Rules = field(default_factory=Rules)
+    tariff: Tariff = field(default_factory=Tariff)
+    state_dir: Path = Path("/data")
+    topic_prefix: str = "wattson"
+    discovery_prefix: str = "homeassistant"
+
+    @property
+    def categories(self) -> list[str]:
+        extra = [k.category for k in self.known_loads if k.category not in BASE_CATEGORIES]
+        return BASE_CATEGORIES + sorted(set(extra))
+
+
+def _env(name: str, default: str | None = None, required: bool = True) -> str | None:
+    value = os.environ.get(name, default)
+    if required and not value:
+        raise SystemExit(f"Missing required environment variable {name}. See .env.example.")
+    return value
+
+
+def load(path: str | os.PathLike[str] | None = None) -> Settings:
+    path = Path(path or os.environ.get("WATTSON_CONFIG", "config.yaml"))
+    raw: dict = {}
+    if path.exists():
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+
+    rules = Rules(**{k: tuple(v) if isinstance(v, list) else v for k, v in (raw.get("rules") or {}).items()})
+    tariff = Tariff(**(raw.get("tariff") or {}))
+    known = [KnownLoad(**k) for k in (raw.get("known_loads") or [])]
+
+    return Settings(
+        octopus_api_key=_env("OCTOPUS_API_KEY"),
+        octopus_account=_env("OCTOPUS_ACCOUNT"),
+        ha_url=_env("HA_URL").rstrip("/"),
+        ha_token=_env("HA_TOKEN"),
+        mqtt_host=_env("MQTT_HOST"),
+        mqtt_port=int(_env("MQTT_PORT", "1883")),
+        mqtt_user=_env("MQTT_USER", required=False),
+        mqtt_password=_env("MQTT_PASSWORD", required=False),
+        timezone=raw.get("timezone", "Europe/London"),
+        poll_minutes=int(raw.get("poll_minutes", 5)),
+        settle_minutes=int(raw.get("settle_minutes", 10)),
+        always_on_w=raw.get("always_on_w"),
+        known_loads=known,
+        rules=rules,
+        tariff=tariff,
+        state_dir=Path(os.environ.get("WATTSON_STATE_DIR", "/data")),
+        topic_prefix=raw.get("topic_prefix", "wattson"),
+        discovery_prefix=raw.get("discovery_prefix", "homeassistant"),
+    )

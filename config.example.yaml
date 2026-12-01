@@ -1,0 +1,33 @@
+# Copy to config.yaml. Every setting is optional.
+
+timezone: Europe/London
+poll_minutes: 5
+
+# Leave unset to learn the always-on level from the data, or fix it in watts.
+# always_on_w: 330
+
+# Home Assistant power sensors whose readings go straight to a category.
+# Readings are subtracted before pattern detection, which makes detection more accurate.
+known_loads: []
+#  - entity_id: sensor.ev_charger_power
+#    category: ev
+#    unit: kW
+#  - entity_id: sensor.washing_machine_power
+#    category: laundry
+#  - entity_id: sensor.rack_ups_power
+#    category: homelab
+
+# Used when the Octopus rates API has nothing for your tariff. Pence per kWh.
+tariff:
+  peak_p: 35.85
+  offpeak_p: 6.6
+  offpeak_start: "23:30"
+  offpeak_end: "05:30"
+  standing_p_per_day: 44.85
+
+# Event classification thresholds (watts, seconds, local hours).
+# rules:
+#   kettle_min_w: 2420
+#   kettle_max_w: 3400
+#   ev_min_w: 5500
+#   late_night_hours: [22, 1]

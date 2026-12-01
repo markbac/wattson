@@ -1,0 +1,10 @@
+services:
+  wattson:
+    build: .
+    image: wattson:local
+    container_name: wattson
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./config.yaml:/config/config.yaml:ro
+      - ./data:/data
