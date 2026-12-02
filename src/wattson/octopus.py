@@ -8,10 +8,11 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
+from . import api
 from .models import Sample
 
 log = logging.getLogger(__name__)
-GRAPHQL = "https://api.octopus.energy/v1/graphql/"
+GRAPHQL = "/v1/graphql/"
 
 TOKEN_Q = "mutation($k:String!){obtainKrakenToken(input:{APIKey:$k}){token}}"  # noqa: S105 - a query, not a secret
 ACCOUNT_Q = """query($a:String!){account(accountNumber:$a){electricityAgreements(active:true){
@@ -41,7 +42,7 @@ class Octopus:
         headers = {"Content-Type": "application/json"}
         if auth:
             headers["Authorization"] = self._auth()
-        r = self._client.post(GRAPHQL, json={"query": query, "variables": variables}, headers=headers)
+        r = api.request(self._client, "POST", GRAPHQL, json={"query": query, "variables": variables}, headers=headers)
         r.raise_for_status()
         body = r.json()
         if body.get("errors"):
