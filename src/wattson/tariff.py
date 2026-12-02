@@ -8,10 +8,10 @@ from datetime import UTC, datetime, time, tzinfo
 
 import httpx
 
+from . import api
 from .config import Tariff
 
 log = logging.getLogger(__name__)
-API = "https://api.octopus.energy/v1"
 
 
 def _parse(ts: str | None) -> datetime:
@@ -54,15 +54,17 @@ class Rates:
 
 
 def fetch_rates(client: httpx.Client, tariff_code: str, since: datetime) -> list[tuple[datetime, datetime, float]]:
-    url = f"{API}/products/{product_code(tariff_code)}/electricity-tariffs/{tariff_code}/standard-unit-rates/"
+    path = f"/v1/products/{product_code(tariff_code)}/electricity-tariffs/{tariff_code}/standard-unit-rates/"
     params = {"period_from": since.astimezone(UTC).isoformat(), "page_size": 1500}
     out = []
-    while url:
-        r = client.get(url, params=params, timeout=30)
+    while path:
+        r = api.request(client, "GET", path, params=params, timeout=30)
         r.raise_for_status()
         body = r.json()
         out += [(_parse(x["valid_from"]), _parse(x["valid_to"]), float(x["value_inc_vat"])) for x in body["results"]]
-        url, params = body.get("next"), None
+        # "next" is a full URL; keep only its path so later pages can fall back too.
+        path = httpx.URL(body["next"]).raw_path.decode() if body.get("next") else None
+        params = None
     if not out:
         log.warning("No published rates for %s; using the configured tariff", tariff_code)
     return out
