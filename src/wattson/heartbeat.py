@@ -9,8 +9,10 @@ import httpx
 log = logging.getLogger(__name__)
 
 
-def status(lag_minutes: float | None, max_lag: float) -> tuple[bool, str]:
+def status(lag_minutes: float | None, max_lag: float, mqtt_connected: bool = True) -> tuple[bool, str]:
     """Whether the service is healthy, and a short message for the monitor."""
+    if not mqtt_connected:
+        return False, "Not connected to MQTT"
     if lag_minutes is None:
         return False, "No meter readings"
     if lag_minutes > max_lag:

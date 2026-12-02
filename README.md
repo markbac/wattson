@@ -44,7 +44,7 @@ Add the `energy_today` sensors to Home Assistant's Energy dashboard as individua
 
 ### Monitoring
 
-Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another heartbeat service). After every poll Wattson calls it with `status=up`, or `status=down` when the newest meter reading is older than `max_lag_minutes` (default 30) or the poll failed. If Wattson stops, the calls stop and the monitor alerts.
+Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another heartbeat service). After every poll Wattson calls it with `status=up`, or `status=down` when the newest meter reading is older than `max_lag_minutes` (default 30), MQTT is not connected or the poll failed. If Wattson stops, the calls stop and the monitor alerts.
 
 ## Limits
 

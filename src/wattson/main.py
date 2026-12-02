@@ -78,6 +78,7 @@ def cycle(
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # its INFO lines include the secret heartbeat URL
     s = config.load()
     tz = ZoneInfo(s.timezone)
     octo = Octopus(s.octopus_api_key, s.octopus_account)
@@ -111,7 +112,7 @@ def main() -> None:
                 rates.update(fetch_rates(octo.http, octo.tariff_code, datetime.now(UTC) - timedelta(days=2)))
                 rates_day = datetime.now(UTC).date()
             lag = cycle(s, octo, ha, ledger, pub, rates, buf)
-            ok, msg = heartbeat.status(lag, s.max_lag_minutes)
+            ok, msg = heartbeat.status(lag, s.max_lag_minutes, pub.connected)
             heartbeat.beat(octo.http, s.heartbeat_url, ok, msg, lag)
         except Exception as e:  # noqa: BLE001 - keep the service alive; next poll retries
             log.exception("Poll failed")

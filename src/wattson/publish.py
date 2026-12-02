@@ -35,6 +35,8 @@ class Publisher:
         if s.mqtt_user:
             self.client.username_pw_set(s.mqtt_user, s.mqtt_password)
         self.client.will_set(self._t("status"), "offline", retain=True)
+        self.client.on_connect = self._on_connect
+        self.client.on_disconnect = self._on_disconnect
 
     def _t(self, *parts: str) -> str:
         return "/".join((self.s.topic_prefix, *parts))
@@ -42,8 +44,23 @@ class Publisher:
     def connect(self) -> None:
         self.client.connect(self.s.mqtt_host, self.s.mqtt_port)
         self.client.loop_start()
+
+    @property
+    def connected(self) -> bool:
+        return self.client.is_connected()
+
+    def _on_connect(self, client, userdata, flags, reason_code, properties) -> None:
+        if reason_code.is_failure:
+            log.error("MQTT login failed: %s", reason_code)
+            return
+        log.info("MQTT connected")
+        # Announce on every connection: the broker marks us offline when a connection drops.
         self.client.publish(self._t("status"), "online", retain=True)
         self._discovery()
+
+    def _on_disconnect(self, client, userdata, flags, reason_code, properties) -> None:
+        if reason_code.is_failure:
+            log.warning("MQTT disconnected: %s", reason_code)
 
     def close(self) -> None:
         self.client.publish(self._t("status"), "offline", retain=True)
