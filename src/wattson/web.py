@@ -126,7 +126,11 @@ class Dashboard:
             return name == "localhost" or name.endswith(".local") or name in self._names
 
     def change(self, req: BaseHTTPRequestHandler) -> None:
-        req.close_connection = True  # a body we refuse to read would be taken for the next request
+        req.close_connection = True
+        # Read what was sent even when refusing it: closing on unread data can lose the answer on its way back.
+        length = req.headers.get("Content-Length") or ""
+        size = int(length) if length.isdecimal() and len(length) < 8 else 0
+        body = req.rfile.read(min(size, 10 * MOST_BYTES))
         if req.path != "/api/device" or self.devices is None:
             return self._answer(req, 404, {"error": "Changes are turned off."})
         if not self._trusted(req):
@@ -134,10 +138,9 @@ class Dashboard:
                 req, 403, {"error": "Wattson doesn't know this address. Add it under dashboard.names in config.yaml."}
             )
         try:
-            size = int(req.headers.get("Content-Length") or 0)
-            if not 0 < size <= MOST_BYTES:
+            if size > MOST_BYTES:
                 raise Refused("That is too much to save.")
-            self.devices.assign(json.loads(req.rfile.read(size)))
+            self.devices.assign(json.loads(body))
         except Refused as e:
             return self._answer(req, 400, {"error": str(e)})
         except (ValueError, RecursionError):

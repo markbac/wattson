@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from datetime import time
 from fnmatch import fnmatch
 from pathlib import Path
 
@@ -102,6 +103,26 @@ class House:
 
 
 @dataclass(slots=True)
+class AlertConfig:
+    """Messages to a phone through Home Assistant. Off unless ``notify`` names where to send them."""
+
+    notify: str | None = None  # such as notify.mobile_app_my_phone
+    quiet: list[str] = field(default_factory=lambda: ["22:00", "07:30"])  # nothing is sent between these
+    off: list[str] = field(default_factory=list)  # kinds not wanted: cheap, base_load, cold, weekly, price, backup
+    link: str | None = None  # opened by tapping a message
+
+    def __post_init__(self) -> None:
+        self.notify = (self.notify or "").removeprefix("notify.") or None
+        try:
+            [time.fromisoformat(x) for x in self.quiet]
+            ok = len(self.quiet) == 2
+        except (TypeError, ValueError):
+            ok = False
+        if not ok:
+            raise SystemExit('alerts.quiet must be two times in quotes, such as ["22:00", "07:30"]')
+
+
+@dataclass(slots=True)
 class DashboardConfig:
     """The web dashboard. Off unless it has a port. It has no login: keep it on your home network."""
 
@@ -142,6 +163,7 @@ class Settings:
     heating_base_c: float = 15.5  # outdoor temperature above which the house needs no heating
     house: House = field(default_factory=House)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
+    alerts: AlertConfig = field(default_factory=AlertConfig)
     category_labels: dict[str, str] = field(default_factory=dict)  # of categories made on the dashboard
 
     @property
@@ -203,4 +225,5 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
         heating_base_c=float(raw.get("heating_base_c", 15.5)),
         house=House(**(raw.get("house") or {})),
         dashboard=DashboardConfig(**(raw.get("dashboard") or {})),
+        alerts=AlertConfig(**(raw.get("alerts") or {})),
     )

@@ -24,6 +24,7 @@ from .house import (
 from .ledger import Day
 from .meter import MeterDay
 from .tariff import Rates
+from .tariffwatch import TariffWatch, billed_prices
 
 HOUR = timedelta(hours=1)
 BATTERY_SIZES = [2.5 * i for i in range(1, 9)]  # kWh
@@ -156,7 +157,7 @@ def battery_savings(elec: list[MeterDay], rates: Rates) -> list[dict]:
                 give = min(BATTERY_KWH_PER_HALF_HOUR, stored, max(0.0, home))
                 stored -= give
                 used += give
-                saved += give * price
+                saved += give * rates.fallback.peak_p  # what it costs now, not what it cost then
         out.append(
             {"kwh": size, "gbp_per_year": round(saved / 100 * 365 / days), "used_per_day_kwh": _r(used / days, 1)}
         )
@@ -233,22 +234,29 @@ def year_on_year(days: list[MeterDay], n: int = 30) -> dict | None:
 
 
 def full_price_year(elec: list[MeterDay], rates: Rates) -> dict | None:
-    """House electricity bought at the full rate, scaled to a year from every day with costs."""
+    """A year of electricity at today's prices, from every day with costs: how much at the full rate, and in all."""
     days = [d for d in elec if has_split(d)]
     if len(days) < 28:
         return None
-    cut = (rates.fallback.peak_p + rates.fallback.offpeak_p) / 2
-    kwh = pence = 0.0
+    full_p, cheap_p = rates.fallback.peak_p, rates.fallback.offpeak_p
+    cut = (full_p + cheap_p) / 2
+    full = home = car = car_p = 0.0
     for r in (r for d in days for r in d.rows):
         k, p = r.kwh - r.ev_kwh, r.pence - r.ev_pence
+        home, car, car_p = home + k, car + r.ev_kwh, car_p + r.ev_pence
         if k > 0 and p / k > cut:
-            kwh, pence = kwh + k, pence + p
+            full += k
     scale = 365 / len(days)
+    house_p = full * full_p + (home - full) * cheap_p
     return {
         "days": len(days),
-        "kwh": round(kwh * scale),
-        "gbp": round(pence * scale / 100),
-        "tenth_gbp": round(0.1 * scale * (pence - kwh * rates.fallback.offpeak_p) / 100),
+        "kwh": round(full * scale),
+        "gbp": round(full * full_p * scale / 100),
+        "tenth_gbp": round(0.1 * scale * full * (full_p - cheap_p) / 100),
+        "house_kwh": round(home * scale),
+        "house_gbp": round(house_p * scale / 100),
+        "all_kwh": round((home + car) * scale),
+        "all_gbp": round((house_p + car_p) * scale / 100),
     }
 
 
@@ -626,6 +634,8 @@ def history(
     now: datetime,
     outlook: dict | None = None,
     known_lights: dict[str, dict] | None = None,
+    watch: TariffWatch | None = None,
+    saved: dict | None = None,
 ) -> dict:
     """Everything on the dashboard that changes hourly or slower."""
     tz, house = h.rates.tz, h.s.house
@@ -654,9 +664,13 @@ def history(
             "cheap_from": t.offpeak_start,
             "cheap_to": t.offpeak_end,
             "standing_p": t.standing_p_per_day,
+            "source": watch.source if watch else "config",
+            "coming": watch.coming if watch else None,
+            "history": billed_prices(elec),
         },
         "gas_model": gas_model(gas, temps),
         "filling": h.meter.filling,
+        "backup": saved,
         "sources": {
             "electricity_to": elec[-1].day.isoformat() if elec else None,
             "electricity_from": elec[0].day.isoformat() if elec else None,
