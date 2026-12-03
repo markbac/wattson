@@ -32,6 +32,20 @@ def _r(x: float | None, nd: int = 2) -> float | None:
     return None if x is None else round(x, nd)
 
 
+def fit_line(pts: list[tuple[float, float]]) -> dict | None:
+    """Least-squares line through (x, y), or None where x hardly varies."""
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    mx, my = mean(xs), mean(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    if sxx / len(xs) < 0.25:
+        return None
+    slope = sum((x - mx) * (y - my) for x, y in pts) / sxx
+    base = my - slope * mx
+    ss_tot = sum((y - my) ** 2 for y in ys)
+    ss_res = sum((y - base - slope * x) ** 2 for x, y in pts)
+    return {"slope": slope, "base": base, "r2": 1 - ss_res / ss_tot if ss_tot else 0.0}
+
+
 def weather_model(days: list[Day]) -> dict | None:
     """Fit daily energy (car charging left out) against heating degree days: kWh = base + slope * HDD.
     The slope is the extra energy for each degree colder, once it is cold enough to need heat."""
@@ -42,21 +56,10 @@ def weather_model(days: list[Day]) -> dict | None:
     ]
     if len(pts) < MIN_MODEL_DAYS:
         return None
-    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-    mx, my = mean(xs), mean(ys)
-    sxx = sum((x - mx) ** 2 for x in xs)
-    if sxx / len(xs) < 0.25:  # too little spread in temperature (mid-summer) to fit a slope
+    line = fit_line(pts)
+    if line is None:  # too little spread in temperature (mid-summer)
         return None
-    slope = sum((x - mx) * (y - my) for x, y in pts) / sxx
-    base = my - slope * mx
-    ss_tot = sum((y - my) ** 2 for y in ys)
-    ss_res = sum((y - base - slope * x) ** 2 for x, y in pts)
-    return {
-        "kwh_per_degree": slope,
-        "base_kwh": base,
-        "r2": 1 - ss_res / ss_tot if ss_tot else 0.0,
-        "days": len(pts),
-    }
+    return {"kwh_per_degree": line["slope"], "base_kwh": line["base"], "r2": line["r2"], "days": len(pts)}
 
 
 def _minutes_after_sunset(d: Day) -> float | None:

@@ -17,7 +17,10 @@ For every 10-second reading:
 5. **Background** is the slow-moving level of what remains: fridge compressors, heating pumps, lights Home Assistant doesn't know about.
 6. **Unidentified** is the rest.
 
-Costs use your tariff's half-hourly unit rates from the Octopus API, falling back to the time-of-day rates in `config.yaml`.
+Costs use your tariff's half-hourly unit rates from the Octopus API, falling back to the time-of-day rates in `config.yaml`. Two things correct them:
+
+- **Smart-charging slots.** On Intelligent Octopus Go the whole house gets the cheap rate while Octopus charges the car, whatever the time. Wattson reads these slots from the [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy) in Home Assistant.
+- **What Octopus billed.** The settled cost of each half hour arrives a day or two later, and today's and yesterday's costs are adjusted to match.
 
 ### Weather and daylight
 
@@ -71,6 +74,28 @@ Analytics sensors, with more detail in their attributes:
 | `average_daily_cost` | GBP incl. standing charge | 7- and 30-day kWh, share by category, hourly profile, lighting kWh per dark hour, per-light 30-day totals |
 | `always_on_annual_cost` | GBP | always-on watts, average unit rate |
 
+### Household insights
+
+Once an hour Wattson combines Octopus's settled half-hourly gas and electricity (fetched back as far as about 13 months on first start, and kept in `data/meter.json`) with Home Assistant's long-term statistics. Set the entities under `house` in `config.yaml`; each insight appears once its data is there.
+
+| `sensor.wattson_…` | State | Needs | Attributes |
+|---|---|---|---|
+| `projected_bill` | GBP this bill | forecast for weather-adjusted gas | gas and electricity so far, still to come and standing charges; previous bill |
+| `gas_per_degree` | kWh of gas a day per °C colder | outdoor temperature | hot water and cooking a day, cost per degree, heat loss, the temperature below which the house needs heating |
+| `gas_vs_weather` | % above or below expected, latest settled day | outdoor temperature | actual, expected, whether it is unusual |
+| `thermostat_saving` | GBP a year from turning down 1 °C | outdoor temperature | heating days a year |
+| `indoor_temperature` | °C, average of the rooms | rooms | per room: now, 30-day average and lowest, cooling and warming times |
+| `cooling_time` | hours to lose 1 °C with the heating off and 12 °C warmer inside than out | rooms, outdoor temperature | per room |
+| `warm_up_time` | hours to gain 1 °C with the boiler working hard | rooms | per room |
+| `full_price_cost` | GBP in 30 days, car left out | | kWh, share, busiest hours, saving from moving 10%, kWh by category |
+| `last_car_charge` | GBP | a tariff that bills the car separately | kWh, pence per kWh, 7- and 30-day cost |
+| `last_use_<appliance>` | GBP | appliances | as for the car, and the saving from running it overnight |
+| `base_load_change` | W, last 7 days against the 4 weeks before | | level, usual level, cost per year |
+| `carbon_footprint` | kg CO₂ a day, 30-day average | carbon intensity | electricity, car and gas |
+| `cleanest_hour` | hour of the day | carbon intensity | cleanest and dirtiest hours, g/kWh for each hour |
+
+`binary_sensor.wattson_base_load_rising` turns on when the base load has been clearly higher on at least five of the last seven days: something has been left on, or is failing.
+
 Add the `energy_today` sensors to Home Assistant's Energy dashboard as individual devices to see the breakdown there.
 
 ### Monitoring
@@ -84,6 +109,10 @@ Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another hea
 - Appliances with the same power draw are told apart by duration, rhythm and time of day, so expect some mislabels.
 - A light's wattage is learned at one brightness, so dimmed lights are counted at their usual level. Lights that always switch together get an equal share of their combined wattage until something tells them apart; the total is right, the split may not be. Give a light `watts` in `config.yaml` if you know it, and it is taken out of the shared steps. LED bulbs under about 5 W are hard to tell from the meter's noise unless switched in a group.
 - Learning relies on Home Assistant's clock and the meter's agreeing within about 10 seconds.
+
+- Settled electricity is about a day old and gas up to two, so the household insights describe the days before. Gas readings are half-hourly, which is too coarse to see single appliances.
+- The gas model treats each day alone. A mild day straight after a cold spell looks high, because the house is still warming up.
+- An appliance's cost is only as good as its energy sensor. One that reports late or in large jumps puts the use in the wrong hour.
 
 ## Development
 

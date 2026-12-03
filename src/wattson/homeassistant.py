@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from fnmatch import fnmatch
 
 import httpx
 
@@ -89,6 +90,23 @@ class HomeAssistant:
             rule = next((x for x in loads if x.matches(eid)), None)
             if rule is not None:
                 out[eid] = rule
+        return out
+
+    def dispatches(self, pattern: str, now: datetime) -> list[tuple[datetime, datetime]]:
+        """Smart-charging slots that have run or are running, from the Octopus Energy integration."""
+        r = self._client.get(f"{self._url}/api/states")
+        r.raise_for_status()
+        out = []
+        for st in r.json():
+            if not fnmatch(st["entity_id"], pattern):
+                continue
+            attrs = st.get("attributes") or {}
+            for key in ("completed_dispatches", "started_dispatches", "planned_dispatches"):
+                for d in attrs.get(key) or []:
+                    a, b = datetime.fromisoformat(str(d["start"])), datetime.fromisoformat(str(d["end"]))
+                    # A planned slot can still be cancelled, so it only counts once it is under way.
+                    if key != "planned_dispatches" or a <= now < b:
+                        out.append((a, b))
         return out
 
     def on_off_history(self, ids: list[str], start: datetime, end: datetime) -> dict[str, Changes]:

@@ -67,6 +67,24 @@ class Tariff:
 
 
 @dataclass(slots=True)
+class House:
+    """Home Assistant entities behind the household insights. All optional: each insight needs its own."""
+
+    outdoor_temperature: str | None = None
+    forecast: str | None = None  # a weather entity with a daily forecast
+    rooms: dict[str, str] = field(default_factory=dict)  # room name -> indoor temperature sensor
+    carbon_intensity: str | None = None  # gCO2/kWh of the grid
+    appliances: dict[str, str] = field(default_factory=dict)  # name -> energy sensor (kWh, always rising)
+    dispatching: str = "binary_sensor.octopus_energy_*_intelligent_dispatching"
+    bill_day: int = 1  # day of the month a bill starts, 1 to 28
+    boiler_efficiency: float = 0.85
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.bill_day <= 28:
+            raise SystemExit("house.bill_day must be between 1 and 28")
+
+
+@dataclass(slots=True)
 class Settings:
     octopus_api_key: str
     octopus_account: str
@@ -95,6 +113,7 @@ class Settings:
     latitude: float | None = None  # None = from the Tempest station, else from Home Assistant
     longitude: float | None = None
     heating_base_c: float = 15.5  # outdoor temperature above which the house needs no heating
+    house: House = field(default_factory=House)
 
     @property
     def categories(self) -> list[str]:
@@ -153,4 +172,5 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
         latitude=location.get("latitude"),
         longitude=location.get("longitude"),
         heating_base_c=float(raw.get("heating_base_c", 15.5)),
+        house=House(**(raw.get("house") or {})),
     )

@@ -30,6 +30,9 @@ class FakeOctopus:
 
 
 class FakeHA:
+    def dispatches(self, pattern, now):
+        return []
+
     def known_series(self, loads, start, end):
         return {}
 

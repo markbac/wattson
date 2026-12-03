@@ -42,6 +42,20 @@ switched_loads:
 # Outdoor temperature (°C) above which the house needs no heating, for heating degree days.
 # heating_base_c: 15.5
 
+# Household insights: gas, rooms, bills and carbon. Each line is optional and adds its own insights.
+# They use Home Assistant's long-term statistics, so months of past readings count straight away.
+# house:
+#   outdoor_temperature: sensor.outdoor_temperature
+#   forecast: weather.forecast_home          # for the projected bill
+#   rooms:                                   # indoor temperature sensors
+#     Hall: sensor.hall_temperature
+#     Office: sensor.office_temperature
+#   carbon_intensity: sensor.electricity_maps_co2_intensity
+#   appliances:                              # energy sensors (kWh) that only go up
+#     Washing machine: sensor.washing_machine_energy
+#   bill_day: 1                              # day of the month your bill starts
+#   boiler_efficiency: 0.85
+
 # Used when the Octopus rates API has nothing for your tariff. Pence per kWh.
 tariff:
   peak_p: 35.85
