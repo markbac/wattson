@@ -18,7 +18,8 @@ known_loads: []
 #    category: homelab
 
 # Home Assistant entities followed on and off. Each one's wattage is learned from the meter
-# (it needs a few switchings on its own) unless you set watts. Groups are skipped.
+# (it needs a few switchings on its own) unless you set watts. Groups are skipped,
+# and so are the separate segments of light strips (exclude, default ["*_segment_*"]).
 # Defaults to every light; set to [] to turn off.
 switched_loads:
   - match: "light.*"

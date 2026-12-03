@@ -116,3 +116,19 @@ def test_finished_days_go_to_history(tmp_path):
     again = Ledger(tmp_path / "state.json", UTC)
     assert [d.day for d in again.completed_days()] == ["2026-12-01", "2026-12-02", "2026-12-03"]
     assert again.history[0] == asdict(ledger.completed_days()[0])
+
+
+def hourly(d: date, hours: list[float], kwh: float = 24.0, samples: int = 8640) -> Day:
+    return Day(d.isoformat(), kwh={"background": kwh}, pence={"background": 500.0}, samples=samples, hourly_kwh=hours)
+
+
+def test_typical_day_leaves_out_days_without_a_whole_hourly_profile():
+    before = hourly(date(2026, 12, 3), [0.0] * 24)  # recorded before the profile existed
+    upgraded = hourly(date(2026, 12, 4), [0.0] * 18 + [1.0] * 6)
+    whole = hourly(date(2026, 12, 5), [1.0] * 24)
+    today = hourly(date(2026, 12, 6), [1.0] * 12 + [0.0] * 12, 12.0, 4320)
+    noon = datetime(2026, 12, 6, 12, tzinfo=UTC)
+    assert insights([before, upgraded, whole], today, noon, UTC, 50, 400)["energy_today_vs_typical"][0] == 0
+    out = insights([before, upgraded], today, noon, UTC, 50, 400)
+    assert "energy_today_vs_typical" not in out
+    assert out["average_daily_cost"][1]["hourly_profile_kwh"] is None

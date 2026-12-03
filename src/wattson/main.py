@@ -132,7 +132,12 @@ def cycle(
     if day is not None:
         pub.publish(day, power_now, ledger.state.floor_w or floor, lag, s.tariff.standing_p_per_day)
         insights = analytics.insights(
-            ledger.completed_days(), day, now, tz, s.tariff.standing_p_per_day, ledger.state.floor_w or floor
+            ledger.completed_days(),
+            day,
+            ledger.last_ts or settle,
+            tz,
+            s.tariff.standing_p_per_day,
+            ledger.state.floor_w or floor,
         )
         insights.update(live_insights(day, amb, history, watts, ledger.state.light_steps))
         pub.publish_insights(insights)
@@ -148,7 +153,7 @@ def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: list[dic
     temp = latest.temp_c if latest else None
     lights = {
         eid: {
-            "on": bool(ch) and sorted(ch)[-1][1],
+            "on": bool(ch and max(ch, key=lambda c: c[0])[1]),
             "watts": round(watts[eid]) if eid in watts else None,
             "switchings_seen": seen[eid],
             **day.switches.get(eid, {}),

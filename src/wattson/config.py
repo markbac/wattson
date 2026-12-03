@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from fnmatch import fnmatch
 from pathlib import Path
 
 import yaml
@@ -29,6 +30,11 @@ class SwitchedLoad:
     match: str
     category: str = "lighting"
     watts: float | None = None
+    # Light strips list each segment as a light of its own, on top of the whole strip.
+    exclude: list[str] = field(default_factory=lambda: ["*_segment_*"])
+
+    def matches(self, entity_id: str) -> bool:
+        return fnmatch(entity_id, self.match) and not any(fnmatch(entity_id, x) for x in self.exclude)
 
 
 @dataclass(slots=True)

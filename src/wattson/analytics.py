@@ -21,6 +21,13 @@ def _full(days: list[Day]) -> list[Day]:
     return [d for d in days if d.samples >= FULL_DAY]
 
 
+def _typical_hours(days: list[Day]) -> list[float] | None:
+    """Average kWh in each hour. Days from before the hourly profile was recorded, or that only have part
+    of one, are left out."""
+    whole = [d for d in days if sum(d.hourly_kwh) >= 0.95 * total_kwh(d)]
+    return [mean(d.hourly_kwh[h] for d in whole) for h in range(24)] if whole else None
+
+
 def _r(x: float | None, nd: int = 2) -> float | None:
     return None if x is None else round(x, nd)
 
@@ -59,9 +66,10 @@ def _minutes_after_sunset(d: Day) -> float | None:
 
 
 def insights(
-    days: list[Day], today: Day | None, now: datetime, tz: tzinfo, standing_p: float, floor_w: float | None
+    days: list[Day], today: Day | None, as_of: datetime, tz: tzinfo, standing_p: float, floor_w: float | None
 ) -> dict[str, tuple[float | str | None, dict]]:
-    """Sensor states and attributes, keyed by sensor."""
+    """Sensor states and attributes, keyed by sensor.
+    ``as_of`` is the time ``today`` has been counted up to, which trails the clock."""
     out: dict[str, tuple[float | str | None, dict]] = {}
     recent = _full(days)[-WINDOW:]
     yesterday = days[-1] if days else None
@@ -72,7 +80,7 @@ def insights(
         cost = [(sum(d.pence.values()) + standing_p) / 100 for d in recent]
         cats = sorted({c for d in recent for c in d.kwh})
         all_kwh = sum(kwh)
-        profile = [mean(d.hourly_kwh[h] for d in recent) for h in range(24)]
+        profile = _typical_hours(recent)
         lights: dict[str, dict] = {}
         for d in recent:
             for eid, st in d.switches.items():
@@ -91,7 +99,7 @@ def insights(
                 "share_30d": {c: round(100 * sum(d.kwh.get(c, 0.0) for d in recent) / all_kwh, 1) for c in cats}
                 if all_kwh
                 else {},
-                "hourly_profile_kwh": [round(x, 3) for x in profile],
+                "hourly_profile_kwh": [round(x, 3) for x in profile] if profile else None,
                 "lighting_kwh_per_dark_hour": _r(lighting_kwh / sum(d.dark_hours for d in dark), 3) if dark else None,
                 "lights_30d": {
                     eid: {k: round(v, 2) for k, v in x.items()}
@@ -105,9 +113,9 @@ def insights(
                 round(floor_w / 1000 * 8766 * total_pence / all_kwh / 100),
                 {"always_on_w": round(floor_w), "average_p_per_kwh": round(total_pence / all_kwh, 2)},
             )
-        if today is not None:
-            hour = now.astimezone(tz).hour
-            typical = sum(profile[:hour]) + profile[hour] * now.astimezone(tz).minute / 60
+        if today is not None and profile:
+            local = as_of.astimezone(tz)
+            typical = sum(profile[: local.hour]) + profile[local.hour] * (local.minute * 60 + local.second) / 3600
             so_far = total_kwh(today)
             out["energy_today_vs_typical"] = (
                 _r(100 * (so_far - typical) / typical, 1) if typical > 0.1 else None,

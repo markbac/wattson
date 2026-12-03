@@ -24,31 +24,42 @@ GROUP_GAP = timedelta(seconds=30)  # changes this close together form one switch
 MAX_SPAN = timedelta(minutes=2)  # longer runs of changes can't be measured cleanly
 QUIET = timedelta(seconds=60)  # no tracked switch may change this close before or after a switching
 SIDE = (timedelta(seconds=10), timedelta(seconds=40))  # readings used either side of a switching
+BRIDGE = timedelta(minutes=15)  # a light unavailable for less than this, and on both sides, stayed on
 RIDGE = 1e-3  # keeps the fit solvable, and splits a step evenly between lights that always switch together
 
-Changes = list[tuple[datetime, bool]]
+Changes = list[tuple[datetime, bool | None]]  # None while the entity is unavailable
 Interval = tuple[datetime, datetime]
 
 
 def intervals(changes: Changes, end: datetime) -> list[Interval]:
-    """Periods when the entity was on, closing any still open at ``end``."""
-    out, on_since = [], None
-    for t, on in sorted(changes):
-        if on and on_since is None:
-            on_since = t
-        elif not on and on_since is not None:
-            out.append((on_since, t))
-            on_since = None
+    """Periods when the entity was on, closing any still open at ``end``. Unavailable counts as off (a smart
+    bulb switched off at the wall), except for short gaps with the light on at both ends (a restart)."""
+    out, on_since, lost = [], None, None
+    for t, on in sorted(changes, key=lambda c: c[0]):
+        if on:
+            if lost is not None and on_since is None and t - lost <= BRIDGE:
+                on_since = out.pop()[0]
+            elif on_since is None:
+                on_since = t
+            lost = None
+        else:
+            if on_since is not None:
+                out.append((on_since, t))
+                on_since = None
+                lost = t if on is None else None
+            elif on is False:
+                lost = None
     if on_since is not None and on_since < end:
         out.append((on_since, end))
     return out
 
 
 def transitions(changes: Changes) -> list[tuple[datetime, bool]]:
-    """Real switch-ons and switch-offs; repeats of the same state are dropped, as is the first state."""
+    """Real switch-ons and switch-offs; repeats of the same state are dropped, as is the first state.
+    Going unavailable or coming back isn't a switching: the light's power needn't have changed."""
     out, prev = [], None
-    for t, on in sorted(changes):
-        if prev is not None and on != prev:
+    for t, on in sorted(changes, key=lambda c: c[0]):
+        if prev is not None and on is not None and on != prev:
             out.append((t, on))
         prev = on
     return out

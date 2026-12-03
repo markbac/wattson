@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from fnmatch import fnmatch
 
 import httpx
 
 from .allocate import StepSeries
 from .config import KnownLoad, SwitchedLoad
+from .switches import Changes
 
 log = logging.getLogger(__name__)
 
@@ -86,14 +86,17 @@ class HomeAssistant:
             eid = st["entity_id"]
             if "entity_id" in (st.get("attributes") or {}):
                 continue
-            rule = next((x for x in loads if fnmatch(eid, x.match)), None)
+            rule = next((x for x in loads if x.matches(eid)), None)
             if rule is not None:
                 out[eid] = rule
         return out
 
-    def on_off_history(self, ids: list[str], start: datetime, end: datetime) -> dict[str, list[tuple[datetime, bool]]]:
-        """Each entity's state changes as (time, is on). Unavailable counts as off."""
+    def on_off_history(self, ids: list[str], start: datetime, end: datetime) -> dict[str, Changes]:
+        """Each entity's state changes as (time, is on), with None while it is unavailable or unknown."""
         if not ids:
             return {}
         hist = self._history(ids, start, end)
-        return {eid: [(t, state == "on") for t, state in pts] for eid, pts in hist.items()}
+        return {
+            eid: [(t, None if state in ("unavailable", "unknown") else state == "on") for t, state in pts]
+            for eid, pts in hist.items()
+        }

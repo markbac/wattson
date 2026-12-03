@@ -142,3 +142,34 @@ def test_home_assistant_finds_matching_entities_but_not_groups():
     rules = [SwitchedLoad("light.*"), SwitchedLoad("switch.porch", "outdoor", 40)]
     found = ha.switched_entities(rules)
     assert {k: v.category for k, v in found.items()} == {"light.kitchen": "lighting", "switch.porch": "outdoor"}
+
+
+def test_going_unavailable_is_not_a_switching():
+    ch = [(m(0), False), (m(5), True), (m(10), None), (m(12), True), (m(20), None), (m(30), False), (m(40), True)]
+    # It came back off at 30, but nobody knows when it went off, so that isn't a switching either.
+    assert switches.transitions(ch) == [(m(5), True), (m(40), True)]
+
+
+def test_short_unavailable_gaps_leave_a_light_on():
+    restart = [(m(0), False), (m(5), True), (m(10), None), (m(12), True), (m(20), False)]
+    assert switches.intervals(restart, m(60)) == [(m(5), m(20))]
+    wall_switch = [(m(0), True), (m(10), None), (m(40), True), (m(50), None)]
+    assert switches.intervals(wall_switch, m(60)) == [(m(0), m(10)), (m(40), m(50))]
+    came_back_off = [(m(0), True), (m(5), None), (m(6), False), (m(8), True)]
+    assert switches.intervals(came_back_off, m(10)) == [(m(0), m(5)), (m(8), m(10))]
+
+
+def test_home_assistant_marks_unavailable_and_skips_light_strip_segments():
+    def reply(request):
+        if request.url.path == "/api/states":
+            ids = ["light.strip", "light.strip_segment_001", "light.strip_segment_001_2"]
+            return httpx.Response(200, json=[{"entity_id": e, "state": "on", "attributes": {}} for e in ids])
+        states = ["on", "unavailable", "unknown", "off"]
+        rows = [{"state": s, "last_changed": m(i).isoformat()} for i, s in enumerate(states)]
+        rows[0]["entity_id"] = "light.strip"
+        return httpx.Response(200, json=[rows])
+
+    ha = HomeAssistant("http://ha", "t", client=httpx.Client(transport=httpx.MockTransport(reply)))
+    assert list(ha.switched_entities([SwitchedLoad("light.*")])) == ["light.strip"]
+    assert len(ha.switched_entities([SwitchedLoad("light.*", exclude=[])])) == 3
+    assert [on for _, on in ha.on_off_history(["light.strip"], m(0), m(9))["light.strip"]] == [True, None, None, False]

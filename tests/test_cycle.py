@@ -63,7 +63,10 @@ def test_a_poll_learns_the_lamp_and_publishes_insights(tmp_path):
     ledger = Ledger(tmp_path / "state.json", UTC)
     amb = Ambient(UTC, 51.5, -0.13)
     pub = FakePub()
-    with mock.patch.object(main, "datetime", SimpleNamespace(now=lambda tz=None: NOW)):
+    with (
+        mock.patch.object(main, "datetime", SimpleNamespace(now=lambda tz=None: NOW)),
+        mock.patch.object(main.analytics, "insights", wraps=main.analytics.insights) as insights,
+    ):
         main.cycle(
             s,
             FakeOctopus(),
@@ -87,3 +90,5 @@ def test_a_poll_learns_the_lamp_and_publishes_insights(tmp_path):
     assert ins["lights_on"][1]["lights"]["light.lamp"]["watts"] == 60
     assert ins["evening_lights_on"][0] is not None
     assert ins["daylight_hours_today"][0] == pytest.approx(8.15, abs=0.05)  # 07:46 to 15:55
+    # Today is compared with a typical day up to the last reading counted, not up to the clock.
+    assert insights.call_args.args[2] == ledger.last_ts < NOW - timedelta(minutes=10)

@@ -25,6 +25,7 @@ LABELS = {
 }
 
 # Insight sensors: key -> name and Home Assistant discovery settings.
+# Averages in GBP have no device class: Home Assistant's "monetary" only allows running totals.
 INSIGHTS = {
     "outdoor_temperature": (
         "Outdoor temperature",
@@ -58,11 +59,11 @@ INSIGHTS = {
     ),
     "average_daily_cost": (
         "Average daily cost (30 days)",
-        {"device_class": "monetary", "unit_of_measurement": "GBP", "state_class": "measurement"},
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:cash"},
     ),
     "always_on_annual_cost": (
         "Always-on cost per year",
-        {"device_class": "monetary", "unit_of_measurement": "GBP", "state_class": "measurement"},
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:cash"},
     ),
 }
 
