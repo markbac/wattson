@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import analytics, config, heartbeat, switches
+from . import analytics, config, heartbeat, switches, views
 from .allocate import StepSeries, SumSeries, run
 from .ambient import Ambient
 from .hastats import HAStats
@@ -21,6 +21,8 @@ from .octopus import Octopus
 from .publish import Publisher
 from .tariff import Rates, fetch_rates
 from .tempest import Reading, Tempest, TempestListener, Weather
+from .timeline import Timeline
+from .web import Dashboard
 
 log = logging.getLogger("wattson")
 
@@ -83,6 +85,8 @@ def cycle(
     amb: Ambient | None = None,
     tempest: Tempest | TempestListener | None = None,
     wbuf: WeatherBuffer | None = None,
+    timeline: Timeline | None = None,
+    web: Dashboard | None = None,
 ) -> float | None:
     """Run one poll. Returns the age of the newest meter reading in minutes, or None if there are none."""
     tz = ZoneInfo(s.timezone)
@@ -126,6 +130,13 @@ def cycle(
     final_events = [e for e in events if e.end <= settle]
     added = ledger.add(final, final_events, rates, amb)
     ledger.reprice(rates)
+    if timeline is not None:
+        # Days with no record yet take everything still in memory, so the first one doesn't start empty.
+        recorded = set(timeline.days())
+        new = [
+            a for a in final if prev is None or a.at > prev or a.at.astimezone(tz).date().isoformat() not in recorded
+        ]
+        timeline.add(new, rates, [ledger.state.yesterday, ledger.state.today])
     if ledger.last_ts is not None:
         ledger.add_switches(on, watts, category, prev or start, ledger.last_ts, amb)
     if s.always_on_w is None:
@@ -148,15 +159,25 @@ def cycle(
         )
         insights.update(live_insights(day, amb, history, watts, ledger.state.light_steps))
         pub.publish_insights(insights)
+        if web is not None:
+            as_of = allocations[-1].at if allocations else settle
+            web.put("live", views.live(day, power_now, as_of, insights, s.tariff.standing_p_per_day, now))
+            if timeline is not None:
+                web.put("days", {"days": timeline.days()})
     ledger.save()
     log.info("Added %d readings up to %s; %d events in window", added, settle.isoformat(), len(events))
     return lag
 
 
-def house_cycle(house: HouseInsights, octo: Octopus, ledger: Ledger, pub: Publisher, now: datetime) -> None:
+def house_cycle(
+    house: HouseInsights, octo: Octopus, ledger: Ledger, pub: Publisher, now: datetime, web: Dashboard | None = None
+) -> None:
     house.refresh(octo, now)
     days = ledger.completed_days() + ([ledger.state.today] if ledger.state.today else [])
-    pub.publish_insights(house.insights(days, now))
+    insights = house.insights(days, now)
+    pub.publish_insights(insights)
+    if web is not None:
+        web.put("history", views.history(house, insights, ledger.completed_days(), now))
 
 
 def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: list[dict]) -> dict:
@@ -233,6 +254,12 @@ def main() -> None:
     ledger = Ledger(s.state_dir / "state.json", tz)
     house = HouseInsights(s, MeterStore(s.state_dir / "meter.json", tz), HAStats(s.ha_url, s.ha_token), rates, lat, lon)
     house_due = 0.0
+    timeline = web = None
+    if s.dashboard.port:
+        timeline = Timeline(s.state_dir / "days", tz)
+        timeline.prune()
+        web = Dashboard(s.dashboard.host, s.dashboard.port, timeline)
+        web.start()
     pub = Publisher(s)
     pub.connect()
 
@@ -252,13 +279,13 @@ def main() -> None:
             if datetime.now(UTC).date() != rates_day and octo.tariff_code:
                 rates.update(fetch_rates(octo.http, octo.tariff_code, datetime.now(UTC) - timedelta(days=2)))
                 rates_day = datetime.now(UTC).date()
-            lag = cycle(s, octo, ha, ledger, pub, rates, buf, amb, tempest, wbuf)
+            lag = cycle(s, octo, ha, ledger, pub, rates, buf, amb, tempest, wbuf, timeline, web)
             ok, msg = heartbeat.status(lag, s.max_lag_minutes, pub.connected)
             heartbeat.beat(octo.http, s.heartbeat_url, ok, msg, lag)
             if time.monotonic() >= house_due:
                 house_due = time.monotonic() + 3600
                 try:
-                    house_cycle(house, octo, ledger, pub, datetime.now(UTC))
+                    house_cycle(house, octo, ledger, pub, datetime.now(UTC), web)
                     if house.meter.filling:
                         house_due = 0.0  # every poll until the past has been fetched
                 except Exception:  # noqa: BLE001 - the live breakdown matters more
@@ -272,6 +299,8 @@ def main() -> None:
             time.sleep(1)
     if isinstance(tempest, TempestListener):
         tempest.close()
+    if web is not None:
+        web.close()
     pub.close()
 
 

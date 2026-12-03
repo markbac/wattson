@@ -98,6 +98,43 @@ Once an hour Wattson combines Octopus's settled half-hourly gas and electricity 
 
 Add the `energy_today` sensors to Home Assistant's Energy dashboard as individual devices to see the breakdown there.
 
+### Dashboard
+
+Home Assistant is good for live figures and alerts. For looking into the detail, Wattson can serve its own page:
+
+```yaml
+dashboard:
+  port: 8094
+```
+
+Open `http://<your server>:8094`. With `network_mode: host` (the default in `compose.yaml`) there is nothing else to set; otherwise publish the port.
+
+| Tab | What it shows |
+|---|---|
+| Overview | The projected bill, what is on now, and the findings worth acting on, put into words |
+| Day by day | Any day in five-minute steps by category, with the price paid and the large loads noticed |
+| Electricity | Use and price by day, a heatmap of when, cost by category, weekday against weekend, always-on load |
+| Gas and heating | Gas against the weather, when the boiler runs, and how each room holds its heat |
+| Car | What charging costs and when, and the cost per mile against petrol |
+| Bill | How this bill is adding up, and each month for a year or more |
+| Savings | Try out moving use overnight, a lower thermostat, a home battery or a flat tariff on your own half hours |
+| Carbon | CO₂ by fuel, and the cleanest hours |
+| Guide | Where the data comes from, what the words mean, and what to be careful with |
+
+Every chart says how to read it and has its numbers as a table. The page is read-only and loads nothing from the internet, but it has **no login**: anyone who can reach the port can see your energy use, which shows when you are home. Don't expose it to the internet.
+
+To show it inside Home Assistant, add a **Webpage** dashboard with that address. If you open Home Assistant over HTTPS, the page needs HTTPS too, so put it behind your reverse proxy.
+
+#### Filling in past days
+
+The day view and category averages start when you turn the dashboard on. If you have saved 10-second readings (JSON files, each a list of `[time, watts]`), Wattson can work out those days too. Put them in a folder under `data`, then:
+
+```sh
+docker compose stop
+docker compose run --rm --entrypoint python wattson -m wattson.replay /data/<folder>
+docker compose up -d
+```
+
 ### Monitoring
 
 Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another heartbeat service). After every poll Wattson calls it with `status=up`, or `status=down` when the newest meter reading is older than `max_lag_minutes` (default 30), MQTT is not connected or the poll failed. If Wattson stops, the calls stop and the monitor alerts.

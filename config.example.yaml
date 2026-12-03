@@ -56,6 +56,10 @@ switched_loads:
 #   bill_day: 1                              # day of the month your bill starts
 #   boiler_efficiency: 0.85
 
+# The web dashboard. It only runs if you give it a port. It has no login, so keep it on your home network.
+# dashboard:
+#   port: 8094
+
 # Used when the Octopus rates API has nothing for your tariff. Pence per kWh.
 tariff:
   peak_p: 35.85

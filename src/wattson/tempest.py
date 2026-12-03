@@ -13,6 +13,7 @@ import socket
 import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 
 import httpx
 
@@ -41,6 +42,10 @@ def _mean(values: list[float | None]) -> float | None:
 
 
 ByMinute = dict[int, list[tuple[float | None, float | None]]]
+
+
+def _number(x: object) -> bool:
+    return isinstance(x, int | float) and not isinstance(x, bool) and isfinite(x)
 
 
 def _add_obs(by_minute: ByMinute, row: list) -> None:
@@ -159,15 +164,21 @@ class TempestListener:
         if not isinstance(msg, dict) or msg.get("type") != "obs_st":
             return
         serial = str(msg.get("serial_number"))
+        rows = msg.get("obs")
+        now = datetime.now(UTC).timestamp()
         with self._lock:
-            for row in msg.get("obs") or []:
-                if isinstance(row, list) and len(row) > OBS_LUX and row[OBS_TIME] is not None:
-                    self._by_minute.setdefault(int(row[OBS_TIME]) // 60 * 60, {})[serial] = (
-                        row[OBS_TEMP],
-                        row[OBS_LUX],
-                    )
-            cutoff = (datetime.now(UTC) - self.KEEP).timestamp()
-            self._by_minute = {m: v for m, v in self._by_minute.items() if m >= cutoff}
+            # Anything on the network can send these, so take only what a station could have sent.
+            for row in rows if isinstance(rows, list) else []:
+                if not isinstance(row, list) or len(row) <= OBS_LUX or not _number(row[OBS_TIME]):
+                    continue
+                if abs(row[OBS_TIME] - now) > self.KEEP.total_seconds():
+                    continue
+                temp, lux = row[OBS_TEMP], row[OBS_LUX]
+                self._by_minute.setdefault(int(row[OBS_TIME]) // 60 * 60, {})[serial] = (
+                    temp if _number(temp) and -60 <= temp <= 60 else None,
+                    lux if _number(lux) and lux >= 0 else None,
+                )
+            self._by_minute = {m: v for m, v in self._by_minute.items() if m >= now - self.KEEP.total_seconds()}
 
     def readings(self, start: datetime, end: datetime) -> list[Reading]:
         """One averaged reading per minute between ``start`` and ``end``, from what has been heard."""
