@@ -23,6 +23,11 @@ Costs use your tariff's half-hourly unit rates from the Octopus API, falling bac
 
 Every 10-second reading is tagged with the outdoor temperature (averaged across your Tempest stations, minute by minute) and whether the sun is up at your location. Each day Wattson keeps the temperature range, heating degree days (how far below `heating_base_c` it was, on average), sunrise, sunset, energy used in darkness, an hourly profile, and each light's on-time, energy and switch-ons. Finished days are kept in `data/history.json` for about two years.
 
+Wattson gets Tempest readings one of two ways:
+
+- **Local network** (`tempest_local: true` in `config.yaml`): it listens for the observations your hub broadcasts every minute on UDP port 50222. No token or internet needed. The container uses host networking for this (`compose.yaml`), because broadcasts don't reach a container on Docker's default network. The port is shared, so Home Assistant's WeatherFlow integration can run on the same machine. Readings from while Wattson was stopped are missed.
+- **Tempest API** (`TEMPEST_TOKEN` in `.env`): it fetches readings, so it can fill gaps after a restart, and takes the station's location for the daylight figures.
+
 From that history it fits daily energy (car charging left out) against heating degree days. The slope is the extra energy each degree colder costs you; the intercept is a no-heating day. Yesterday is then compared with what the model, fitted to the days before it, expected for yesterday's weather. It needs ten full days with temperatures, and some cold ones: in a warm spell there is nothing to fit and the sensor shows unknown.
 
 ## Requirements
@@ -30,7 +35,7 @@ From that history it fits daily energy (car charging left out) against heating d
 - An Octopus Energy account with a Home Mini (for 10-second telemetry) and an API key
 - Home Assistant with an MQTT broker and the MQTT integration
 - Docker
-- Optional: one or more Tempest weather stations and a personal access token, for temperature
+- Optional: one or more Tempest weather stations, for temperature
 
 ## Setup
 

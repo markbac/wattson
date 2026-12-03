@@ -1,9 +1,12 @@
+import json
+import socket
+import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 
-from wattson.tempest import Tempest, TempestError, Weather
+from wattson.tempest import Reading, Tempest, TempestError, TempestListener, Weather
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)
 STATIONS = {
@@ -72,3 +75,44 @@ def test_weather_lookup_goes_stale():
     assert w.temp(T0 + timedelta(minutes=10)) == 6.0
     assert w.temp(T0 + timedelta(hours=1)) is None
     assert w.temp(T0 - timedelta(seconds=1)) is None
+
+
+def broadcast(serial, t, temp, lux, kind="obs_st"):
+    return json.dumps({"serial_number": serial, "type": kind, "hub_sn": "HB-1", "obs": [obs(t, temp, lux)]}).encode()
+
+
+def test_local_broadcasts_are_heard_and_averaged():
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    listener = TempestListener("127.0.0.1", 0)
+    listener.start()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            for msg in [
+                broadcast("ST-1", now, 4.0, 100),
+                broadcast("ST-2", now + timedelta(seconds=20), 6.0, 300),
+                broadcast("ST-1", now, 9.0, 0, kind="rapid_wind"),
+                b"not json",
+            ]:
+                s.sendto(msg, ("127.0.0.1", listener.port))
+        deadline = time.monotonic() + 5
+        while (
+            not listener.readings(now, now + timedelta(minutes=1)) or len(listener._by_minute[int(now.timestamp())]) < 2
+        ):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+    finally:
+        listener.close()
+    assert listener.readings(now, now + timedelta(minutes=1)) == [Reading(now, 5.0, 200)]
+    assert listener.readings(now + timedelta(minutes=1), now + timedelta(minutes=2)) == []
+
+
+def test_a_repeated_broadcast_counts_once():
+    now = datetime.now(UTC).replace(second=0, microsecond=0)
+    listener = TempestListener("127.0.0.1", 0)
+    try:
+        listener.receive(broadcast("ST-1", now, 4.0, 100))
+        listener.receive(broadcast("ST-1", now, 4.0, 100))
+        listener.receive(broadcast("ST-2", now, 7.0, 100))
+    finally:
+        listener._sock.close()
+    assert listener.readings(now, now + timedelta(minutes=1))[0].temp_c == 5.5

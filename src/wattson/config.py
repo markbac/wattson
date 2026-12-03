@@ -84,6 +84,7 @@ class Settings:
     max_lag_minutes: float = 30
     switched_loads: list[SwitchedLoad] = field(default_factory=lambda: [SwitchedLoad("light.*")])
     tempest_token: str | None = None
+    tempest_local: bool = False  # listen for Tempest broadcasts on the local network instead of the API
     tempest_stations: list[int] = field(default_factory=list)  # empty = every station on the account
     latitude: float | None = None  # None = from the Tempest station, else from Home Assistant
     longitude: float | None = None
@@ -141,6 +142,7 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
         max_lag_minutes=float(raw.get("max_lag_minutes", 30)),
         switched_loads=switched,
         tempest_token=_env("TEMPEST_TOKEN", required=False) or None,
+        tempest_local=bool(raw.get("tempest_local", False)),
         tempest_stations=[int(x) for x in raw.get("tempest_stations") or []],
         latitude=location.get("latitude"),
         longitude=location.get("longitude"),

@@ -1,4 +1,5 @@
-"""Outdoor temperature and light from Tempest weather stations, through the Tempest REST API.
+"""Outdoor temperature and light from Tempest weather stations: heard on the local network,
+or fetched from the Tempest REST API.
 
 Readings from several stations are averaged minute by minute.
 """
@@ -6,7 +7,10 @@ Readings from several stations are averaged minute by minute.
 from __future__ import annotations
 
 import bisect
+import json
 import logging
+import socket
+import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -17,6 +21,7 @@ BASE = "https://swd.weatherflow.com/swd/rest"
 CHUNK = timedelta(days=1)  # requests of up to a day come back at one-minute resolution
 # Positions in an obs_st observation array.
 OBS_TIME, OBS_TEMP, OBS_LUX = 0, 7, 9
+UDP_PORT = 50222  # Tempest hubs broadcast observations here
 
 
 class TempestError(RuntimeError):
@@ -33,6 +38,23 @@ class Reading:
 def _mean(values: list[float | None]) -> float | None:
     vals = [v for v in values if v is not None]
     return sum(vals) / len(vals) if vals else None
+
+
+ByMinute = dict[int, list[tuple[float | None, float | None]]]
+
+
+def _add_obs(by_minute: ByMinute, row: list) -> None:
+    if len(row) > OBS_LUX and row[OBS_TIME] is not None:
+        by_minute.setdefault(int(row[OBS_TIME]) // 60 * 60, []).append((row[OBS_TEMP], row[OBS_LUX]))
+
+
+def _averaged(by_minute: ByMinute, start: datetime, end: datetime) -> list[Reading]:
+    lo, hi = start.timestamp(), end.timestamp()
+    return [
+        Reading(datetime.fromtimestamp(m, UTC), _mean([v[0] for v in vals]), _mean([v[1] for v in vals]))
+        for m, vals in sorted(by_minute.items())
+        if lo <= m < hi
+    ]
 
 
 class Tempest:
@@ -65,7 +87,7 @@ class Tempest:
         """One averaged reading per minute between ``start`` and ``end``."""
         if not self.device_ids:
             self.discover()
-        by_minute: dict[int, list[tuple[float | None, float | None]]] = {}
+        by_minute: ByMinute = {}
         for device in self.device_ids:
             t = start
             while t < end:
@@ -79,13 +101,79 @@ class Tempest:
                     log.warning("Tempest device %s: %s", device, type(err).__name__)
                     break
                 for row in body.get("obs") or []:
-                    if len(row) > OBS_LUX and row[OBS_TIME] is not None:
-                        by_minute.setdefault(int(row[OBS_TIME]) // 60 * 60, []).append((row[OBS_TEMP], row[OBS_LUX]))
+                    _add_obs(by_minute, row)
                 t = e
-        return [
-            Reading(datetime.fromtimestamp(m, UTC), _mean([v[0] for v in vals]), _mean([v[1] for v in vals]))
-            for m, vals in sorted(by_minute.items())
-        ]
+        return _averaged(by_minute, start, end)
+
+
+class TempestListener:
+    """Collects the observations Tempest hubs broadcast on the local network each minute.
+
+    Nothing is heard while Wattson is stopped, so there are no readings for that time.
+    The port is shared, so Home Assistant's WeatherFlow integration can listen on the same machine.
+    """
+
+    KEEP = timedelta(hours=14)
+    latitude = longitude = None  # broadcasts don't say where the station is
+
+    def __init__(self, host: str = "", port: int = UDP_PORT):
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        self._sock.bind((host, port))
+        self._sock.settimeout(1)
+        self._lock = threading.Lock()
+        self._by_minute: dict[int, dict[str, tuple[float | None, float | None]]] = {}
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="tempest-udp", daemon=True)
+
+    @property
+    def port(self) -> int:
+        return self._sock.getsockname()[1]
+
+    def start(self) -> None:
+        self._thread.start()
+        log.info("Listening for Tempest broadcasts on UDP port %d", self.port)
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=5)
+        self._sock.close()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                data, _ = self._sock.recvfrom(4096)
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            self.receive(data)
+
+    def receive(self, data: bytes) -> None:
+        try:
+            msg = json.loads(data)
+        except ValueError:
+            return
+        if not isinstance(msg, dict) or msg.get("type") != "obs_st":
+            return
+        serial = str(msg.get("serial_number"))
+        with self._lock:
+            for row in msg.get("obs") or []:
+                if isinstance(row, list) and len(row) > OBS_LUX and row[OBS_TIME] is not None:
+                    self._by_minute.setdefault(int(row[OBS_TIME]) // 60 * 60, {})[serial] = (
+                        row[OBS_TEMP],
+                        row[OBS_LUX],
+                    )
+            cutoff = (datetime.now(UTC) - self.KEEP).timestamp()
+            self._by_minute = {m: v for m, v in self._by_minute.items() if m >= cutoff}
+
+    def readings(self, start: datetime, end: datetime) -> list[Reading]:
+        """One averaged reading per minute between ``start`` and ``end``, from what has been heard."""
+        with self._lock:
+            by_minute = {m: list(v.values()) for m, v in self._by_minute.items()}
+        return _averaged(by_minute, start, end)
 
 
 class Weather:

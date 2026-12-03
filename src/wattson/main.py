@@ -17,7 +17,7 @@ from .models import Sample
 from .octopus import Octopus
 from .publish import Publisher
 from .tariff import Rates, fetch_rates
-from .tempest import Reading, Tempest, Weather
+from .tempest import Reading, Tempest, TempestListener, Weather
 
 log = logging.getLogger("wattson")
 
@@ -57,7 +57,9 @@ class WeatherBuffer:
         return max(self.readings) if self.readings else None
 
 
-def update_weather(tempest: Tempest, wbuf: WeatherBuffer, amb: Ambient, since: datetime, now: datetime) -> None:
+def update_weather(
+    tempest: Tempest | TempestListener, wbuf: WeatherBuffer, amb: Ambient, since: datetime, now: datetime
+) -> None:
     fetch_from = (wbuf.end - OVERLAP) if wbuf.end else since
     try:
         new = tempest.readings(fetch_from, now)
@@ -76,7 +78,7 @@ def cycle(
     rates: Rates,
     buf: Buffer,
     amb: Ambient | None = None,
-    tempest: Tempest | None = None,
+    tempest: Tempest | TempestListener | None = None,
     wbuf: WeatherBuffer | None = None,
 ) -> float | None:
     """Run one poll. Returns the age of the newest meter reading in minutes, or None if there are none."""
@@ -166,7 +168,7 @@ def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: dict) ->
     }
 
 
-def locate(s, tempest: Tempest | None, ha: HomeAssistant) -> tuple[float | None, float | None]:
+def locate(s, tempest: Tempest | TempestListener | None, ha: HomeAssistant) -> tuple[float | None, float | None]:
     """Where the house is: from config, else the Tempest station, else Home Assistant."""
     if s.latitude is not None and s.longitude is not None:
         return s.latitude, s.longitude
@@ -196,7 +198,10 @@ def main() -> None:
     rates = Rates(s.tariff, tz, periods)
     ha = HomeAssistant(s.ha_url, s.ha_token)
     tempest = None
-    if s.tempest_token:
+    if s.tempest_local:
+        tempest = TempestListener()
+        tempest.start()
+    elif s.tempest_token:
         tempest = Tempest(s.tempest_token, s.tempest_stations)
         try:
             tempest.discover()
@@ -236,6 +241,8 @@ def main() -> None:
             if stop:
                 break
             time.sleep(1)
+    if isinstance(tempest, TempestListener):
+        tempest.close()
     pub.close()
 
 
