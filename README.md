@@ -1,31 +1,41 @@
 # Wattson
 
-Wattson breaks your whole-house electricity use into categories and publishes them to Home Assistant: always-on load, background, cooking, kettle, car charging, a late-night load and whatever is still unidentified, each with power, energy and cost today.
+Wattson breaks your whole-house electricity use into categories and publishes them to Home Assistant: always-on load, background, cooking, kettle, car charging, lighting, a late-night load and whatever is still unidentified, each with power, energy and cost today.
 
-It reads 10-second smart-meter data from an Octopus Home Mini, subtracts any loads you already measure (smart plugs, the EV charger), then recognises the rest by how much power it adds, for how long, and when.
+It reads 10-second smart-meter data from an Octopus Home Mini, subtracts any loads you already measure (smart plugs, the EV charger) and the lights Home Assistant says are on, then recognises the rest by how much power it adds, for how long, and when.
+
+With outdoor temperature from Tempest weather stations and the sun's position, it also shows how much the weather and the dark evenings cost you, and whether a day was unusual for its weather.
 
 ## How it works
 
 For every 10-second reading:
 
 1. **Known loads** take exactly what their Home Assistant sensors report.
-2. **Always-on** takes the steady floor the house never drops below. It is learned from the data unless you set it.
-3. **Switch-on events** are matched by size, duration, time of day and rhythm: a kettle boils once at about 2.4–3 kW, an oven element cycles every few minutes, a car charges at 7 kW for hours.
-4. **Background** is the slow-moving level of what remains: fridge compressors, heating pumps, lights.
-5. **Unidentified** is the rest.
+2. **Lights** (and any other switches you list) take their wattage while Home Assistant shows them on. Wattson learns each light's wattage from the meter: every time it switches on or off with nothing else changing within a minute, the reading steps by its wattage, and the median of those steps is the estimate. It needs four such switchings, so expect a day or two before a light is counted.
+3. **Always-on** takes the steady floor the house never drops below. It is learned from the data unless you set it.
+4. **Switch-on events** are matched by size, duration, time of day and rhythm: a kettle boils once at about 2.4–3 kW, an oven element cycles every few minutes, a car charges at 7 kW for hours.
+5. **Background** is the slow-moving level of what remains: fridge compressors, heating pumps, lights Home Assistant doesn't know about.
+6. **Unidentified** is the rest.
 
 Costs use your tariff's half-hourly unit rates from the Octopus API, falling back to the time-of-day rates in `config.yaml`.
+
+### Weather and daylight
+
+Every 10-second reading is tagged with the outdoor temperature (averaged across your Tempest stations, minute by minute) and whether the sun is up at your location. Each day Wattson keeps the temperature range, heating degree days (how far below `heating_base_c` it was, on average), sunrise, sunset, energy used in darkness, an hourly profile, and each light's on-time, energy and switch-ons. Finished days are kept in `data/history.json` for about two years.
+
+From that history it fits daily energy (car charging left out) against heating degree days. The slope is the extra energy each degree colder costs you; the intercept is a no-heating day. Yesterday is then compared with what the model, fitted to the days before it, expected for yesterday's weather. It needs ten full days with temperatures, and some cold ones: in a warm spell there is nothing to fit and the sensor shows unknown.
 
 ## Requirements
 
 - An Octopus Energy account with a Home Mini (for 10-second telemetry) and an API key
 - Home Assistant with an MQTT broker and the MQTT integration
 - Docker
+- Optional: one or more Tempest weather stations and a personal access token, for temperature
 
 ## Setup
 
 ```sh
-cp .env.example .env              # Octopus key and account, HA token, MQTT login
+cp .env.example .env              # Octopus key and account, HA token, MQTT login, Tempest token
 cp config.example.yaml config.yaml
 docker compose up -d --build
 ```
@@ -40,6 +50,22 @@ Home Assistant discovers a **Wattson** device with these sensors for each catego
 
 Plus `always_on_level`, `kettle_boils_today`, `ev_peak_energy_today`, `cost_today` (including the standing charge), `events_today` (with the day's events as attributes) and `data_lag`.
 
+Analytics sensors, with more detail in their attributes:
+
+| `sensor.wattson_…` | State | Attributes |
+|---|---|---|
+| `outdoor_temperature` | °C now | today's min, max, mean; outdoor lux |
+| `heating_degree_days_today` | °C·d so far | |
+| `daylight_hours_today` | hours | sunrise, sunset |
+| `dark_energy_today` | kWh | dark hours, share of the day |
+| `lights_on` | lights on now | per light: on, learned watts, steps seen, on-minutes, kWh and switch-ons today |
+| `evening_lights_on` | first light on after noon | minutes after sunset, outdoor lux then, and the 30-day typical of both |
+| `weather_sensitivity` | extra kWh a day per °C colder | no-heating kWh per day, fit (R²), days used |
+| `yesterday_vs_weather` | % above or below expected | actual, expected, mean temperature, degree days |
+| `energy_today_vs_typical` | % above or below the 30-day average by this time | today's kWh, typical kWh by now |
+| `average_daily_cost` | GBP incl. standing charge | 7- and 30-day kWh, share by category, hourly profile, lighting kWh per dark hour, per-light 30-day totals |
+| `always_on_annual_cost` | GBP | always-on watts, average unit rate |
+
 Add the `energy_today` sensors to Home Assistant's Energy dashboard as individual devices to see the breakdown there.
 
 ### Monitoring
@@ -51,6 +77,8 @@ Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another hea
 - Octopus telemetry arrives a few minutes late, and Wattson waits another 10 minutes so each reading has context on both sides. Sensors trail real time by roughly 15 minutes.
 - Loads that never switch off (servers, routers, standby) can only be split by measuring them with plugs.
 - Appliances with the same power draw are told apart by duration, rhythm and time of day, so expect some mislabels.
+- A light's wattage is learned at one brightness. Dimmed lights are counted at their usual level, and lights that only ever switch together (scenes, groups) never switch alone, so give them `watts` in `config.yaml`. LED bulbs under about 5 W are lost in the meter's noise.
+- Learning relies on Home Assistant's clock and the meter's agreeing within about 10 seconds.
 
 ## Development
 

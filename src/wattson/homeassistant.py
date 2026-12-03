@@ -1,16 +1,26 @@
-"""Read the history of known-load power sensors from Home Assistant's REST API."""
+"""Read sensor and switch history from Home Assistant's REST API."""
 
 from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from fnmatch import fnmatch
 
 import httpx
 
 from .allocate import StepSeries
-from .config import KnownLoad
+from .config import KnownLoad, SwitchedLoad
 
 log = logging.getLogger(__name__)
+
+
+def sum_series(series_list: list[list[tuple[datetime, float]]]) -> StepSeries:
+    """Add step series together."""
+    if len(series_list) == 1:
+        return StepSeries(series_list[0])
+    parts = [StepSeries(s) for s in series_list]
+    times = sorted({t for s in series_list for t, _ in s})
+    return StepSeries([(t, sum(p.at(t) for p in parts)) for t in times])
 
 
 class HomeAssistant:
@@ -18,50 +28,72 @@ class HomeAssistant:
         self._url = url
         self._client = client or httpx.Client(timeout=30, headers={"Authorization": f"Bearer {token}"})
 
-    def known_series(self, loads: list[KnownLoad], start: datetime, end: datetime) -> dict[str, StepSeries]:
-        """Return one StepSeries in watts per category (loads sharing a category are summed)."""
-        if not loads:
-            return {}
-        ids = ",".join(k.entity_id for k in loads)
+    def config(self) -> dict:
+        r = self._client.get(f"{self._url}/api/config")
+        r.raise_for_status()
+        return r.json()
+
+    def _history(self, ids: list[str], start: datetime, end: datetime) -> dict[str, list[tuple[datetime, str]]]:
         r = self._client.get(
             f"{self._url}/api/history/period/{start.astimezone(UTC).isoformat()}",
             params={
                 "end_time": end.astimezone(UTC).isoformat(),
-                "filter_entity_id": ids,
+                "filter_entity_id": ",".join(ids),
                 "minimal_response": "",
                 "no_attributes": "",
             },
         )
         r.raise_for_status()
-        by_entity: dict[str, list[tuple[datetime, float]]] = {}
+        out = {}
         for history in r.json():
-            if not history:
-                continue
-            eid = history[0]["entity_id"]
-            pts = []
-            for st in history:
-                try:
-                    v = float(st["state"])
-                except (TypeError, ValueError):
-                    v = 0.0  # unavailable/unknown counts as zero load
-                pts.append((datetime.fromisoformat(st.get("last_changed") or st["lu"]), v))
-            by_entity[eid] = pts
+            if history:
+                out[history[0]["entity_id"]] = [
+                    (datetime.fromisoformat(st.get("last_changed") or st["lu"]), st["state"]) for st in history
+                ]
+        return out
 
+    def known_series(self, loads: list[KnownLoad], start: datetime, end: datetime) -> dict[str, StepSeries]:
+        """Return one StepSeries in watts per category (loads sharing a category are summed)."""
+        if not loads:
+            return {}
+        by_entity = self._history([k.entity_id for k in loads], start, end)
         grouped: dict[str, list[list[tuple[datetime, float]]]] = {}
         for load in loads:
-            pts = by_entity.get(load.entity_id)
-            if pts is None:
+            hist = by_entity.get(load.entity_id)
+            if hist is None:
                 log.warning("No history for %s", load.entity_id)
                 continue
             scale = 1000.0 if load.unit.lower() == "kw" else 1.0
-            grouped.setdefault(load.category, []).append([(t, v * scale) for t, v in pts])
+            pts = []
+            for t, state in hist:
+                try:
+                    v = float(state)
+                except (TypeError, ValueError):
+                    v = 0.0  # unavailable/unknown counts as zero load
+                pts.append((t, v * scale))
+            grouped.setdefault(load.category, []).append(pts)
+        return {category: sum_series(lists) for category, lists in grouped.items()}
 
+    def switched_entities(self, loads: list[SwitchedLoad]) -> dict[str, SwitchedLoad]:
+        """Entities matching the configured patterns, each with the rule that matched it first.
+        Groups (entities that list members) are skipped so their lights aren't counted twice."""
+        if not loads:
+            return {}
+        r = self._client.get(f"{self._url}/api/states")
+        r.raise_for_status()
         out = {}
-        for category, series_list in grouped.items():
-            if len(series_list) == 1:
-                out[category] = StepSeries(series_list[0])
-            else:
-                parts = [StepSeries(s) for s in series_list]
-                times = sorted({t for s in series_list for t, _ in s})
-                out[category] = StepSeries([(t, sum(p.at(t) for p in parts)) for t in times])
+        for st in r.json():
+            eid = st["entity_id"]
+            if "entity_id" in (st.get("attributes") or {}):
+                continue
+            rule = next((x for x in loads if fnmatch(eid, x.match)), None)
+            if rule is not None:
+                out[eid] = rule
         return out
+
+    def on_off_history(self, ids: list[str], start: datetime, end: datetime) -> dict[str, list[tuple[datetime, bool]]]:
+        """Each entity's state changes as (time, is on). Unavailable counts as off."""
+        if not ids:
+            return {}
+        hist = self._history(ids, start, end)
+        return {eid: [(t, state == "on") for t, state in pts] for eid, pts in hist.items()}

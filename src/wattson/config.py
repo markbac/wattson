@@ -22,6 +22,16 @@ class KnownLoad:
 
 
 @dataclass(slots=True)
+class SwitchedLoad:
+    """Home Assistant entities (matched by a pattern such as ``light.*``) whose on/off state is followed.
+    Their wattage is learned from the meter unless ``watts`` fixes it."""
+
+    match: str
+    category: str = "lighting"
+    watts: float | None = None
+
+
+@dataclass(slots=True)
 class Rules:
     """Thresholds for classifying switch-on events. Defaults fit a typical UK kitchen."""
 
@@ -72,11 +82,17 @@ class Settings:
     discovery_prefix: str = "homeassistant"
     heartbeat_url: str | None = None  # e.g. an Uptime Kuma push URL; contains a token, so set it in .env
     max_lag_minutes: float = 30
+    switched_loads: list[SwitchedLoad] = field(default_factory=lambda: [SwitchedLoad("light.*")])
+    tempest_token: str | None = None
+    tempest_stations: list[int] = field(default_factory=list)  # empty = every station on the account
+    latitude: float | None = None  # None = from the Tempest station, else from Home Assistant
+    longitude: float | None = None
+    heating_base_c: float = 15.5  # outdoor temperature above which the house needs no heating
 
     @property
     def categories(self) -> list[str]:
-        extra = [k.category for k in self.known_loads if k.category not in BASE_CATEGORIES]
-        return BASE_CATEGORIES + sorted(set(extra))
+        extra = [k.category for k in self.known_loads] + [k.category for k in self.switched_loads]
+        return BASE_CATEGORIES + sorted(set(extra) - set(BASE_CATEGORIES))
 
 
 def _env(name: str, default: str | None = None, required: bool = True) -> str | None:
@@ -95,6 +111,12 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
     rules = Rules(**{k: tuple(v) if isinstance(v, list) else v for k, v in (raw.get("rules") or {}).items()})
     tariff = Tariff(**(raw.get("tariff") or {}))
     known = [KnownLoad(**k) for k in (raw.get("known_loads") or [])]
+    switched = (
+        [SwitchedLoad(**k) for k in raw["switched_loads"] or []]
+        if "switched_loads" in raw
+        else [SwitchedLoad("light.*")]
+    )
+    location = raw.get("location") or {}
 
     return Settings(
         octopus_api_key=_env("OCTOPUS_API_KEY"),
@@ -117,4 +139,10 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
         discovery_prefix=raw.get("discovery_prefix", "homeassistant"),
         heartbeat_url=_env("WATTSON_HEARTBEAT_URL", required=False) or None,
         max_lag_minutes=float(raw.get("max_lag_minutes", 30)),
+        switched_loads=switched,
+        tempest_token=_env("TEMPEST_TOKEN", required=False) or None,
+        tempest_stations=[int(x) for x in raw.get("tempest_stations") or []],
+        latitude=location.get("latitude"),
+        longitude=location.get("longitude"),
+        heating_base_c=float(raw.get("heating_base_c", 15.5)),
     )

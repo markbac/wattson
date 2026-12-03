@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
-from datetime import date, datetime, timedelta, tzinfo
+from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
 
+from .ambient import Ambient
 from .models import Allocation, Event
 from .tariff import Rates
 
 SAMPLE_HOURS = 10 / 3600
+HISTORY_DAYS = 800
 
 
 @dataclass
@@ -21,6 +23,30 @@ class Day:
     ev_peak_kwh: float = 0.0
     kettle_starts: list[str] = field(default_factory=list)
     events: list[dict] = field(default_factory=list)
+    samples: int = 0
+    hourly_kwh: list[float] = field(default_factory=lambda: [0.0] * 24)  # by local hour
+    temp_sum: float = 0.0
+    temp_n: int = 0  # samples with a temperature
+    temp_min: float | None = None
+    temp_max: float | None = None
+    deficit_sum: float = 0.0  # degrees below the heating base, summed over samples with a temperature
+    dark_hours: float = 0.0
+    dark_kwh: float = 0.0
+    sunrise: str | None = None
+    sunset: str | None = None
+    daylight_hours: float | None = None
+    switches: dict[str, dict] = field(default_factory=dict)  # entity -> on_minutes, kwh, starts
+    evening_lights_on: str | None = None  # first switch-on after noon
+    evening_lights_lux: float | None = None  # outdoor light level at that moment
+
+    @property
+    def temp_mean(self) -> float | None:
+        return self.temp_sum / self.temp_n if self.temp_n else None
+
+    @property
+    def degree_days(self) -> float | None:
+        """Heating degree days: the average shortfall below the heating base."""
+        return self.deficit_sum / self.temp_n if self.temp_n else None
 
 
 @dataclass
@@ -29,13 +55,17 @@ class State:
     floor_w: float | None = None
     today: Day | None = None
     yesterday: Day | None = None
+    light_steps: dict[str, list[float]] = field(default_factory=dict)  # entity -> recent meter steps
 
 
 class Ledger:
     def __init__(self, path: Path, tz: tzinfo):
         self.path = path
+        self.history_path = path.with_name("history.json")
         self.tz = tz
         self.state = State()
+        self.history: list[dict] = []  # completed days before yesterday, oldest first
+        self._history_changed = False
         if path.exists():
             raw = json.loads(path.read_text(encoding="utf-8"))
             self.state = State(
@@ -43,7 +73,10 @@ class Ledger:
                 floor_w=raw.get("floor_w"),
                 today=Day(**raw["today"]) if raw.get("today") else None,
                 yesterday=Day(**raw["yesterday"]) if raw.get("yesterday") else None,
+                light_steps=raw.get("light_steps") or {},
             )
+        if self.history_path.exists():
+            self.history = json.loads(self.history_path.read_text(encoding="utf-8"))
 
     @property
     def last_ts(self) -> datetime | None:
@@ -56,7 +89,11 @@ class Ledger:
         today, yesterday = self.state.today, self.state.yesterday
         if today is None or key > today.day:
             if today is not None:
-                self.state.yesterday = today if today.day == (d - timedelta(days=1)).isoformat() else None
+                consecutive = today.day == (d - timedelta(days=1)).isoformat()
+                self._archive(yesterday)
+                if not consecutive:
+                    self._archive(today)
+                self.state.yesterday = today if consecutive else None
             self.state.today = Day(key)
             return self.state.today
         if key == today.day:
@@ -65,7 +102,19 @@ class Ledger:
             return yesterday
         return None
 
-    def add(self, allocations: list[Allocation], events: list[Event], rates: Rates) -> int:
+    def _archive(self, day: Day | None) -> None:
+        if day is not None and all(h["day"] != day.day for h in self.history):
+            self.history = (self.history + [asdict(day)])[-HISTORY_DAYS:]
+            self._history_changed = True
+
+    def completed_days(self) -> list[Day]:
+        """Every finished day on record, oldest first."""
+        days = [Day(**h) for h in self.history]
+        if self.state.yesterday is not None:
+            days.append(self.state.yesterday)
+        return days
+
+    def add(self, allocations: list[Allocation], events: list[Event], rates: Rates, amb: Ambient | None = None) -> int:
         """Add allocations newer than ``last_ts``. Returns how many samples were added."""
         last = self.last_ts
         added = 0
@@ -83,6 +132,11 @@ class Ledger:
                 day.pence[cat] = day.pence.get(cat, 0.0) + kwh * p
                 if cat == "ev" and not rates.is_offpeak(a.at):
                     day.ev_peak_kwh += kwh
+            total_kwh = a.total / 1000 * SAMPLE_HOURS
+            day.samples += 1
+            day.hourly_kwh[a.at.astimezone(self.tz).hour] += total_kwh
+            if amb is not None:
+                self._add_ambient(day, a.at, total_kwh, amb)
             added += 1
 
         for e in events:
@@ -106,8 +160,74 @@ class Ledger:
                 day.events = day.events[-50:]
         return added
 
+    def _add_ambient(self, day: Day, t: datetime, kwh: float, amb: Ambient) -> None:
+        temp = amb.temp(t)
+        if temp is not None:
+            day.temp_sum += temp
+            day.temp_n += 1
+            day.temp_min = temp if day.temp_min is None else min(day.temp_min, temp)
+            day.temp_max = temp if day.temp_max is None else max(day.temp_max, temp)
+            day.deficit_sum += max(0.0, amb.heating_base_c - temp)
+        if amb.dark(t):
+            day.dark_hours += SAMPLE_HOURS
+            day.dark_kwh += kwh
+        if day.daylight_hours is None and (times := amb.sun_times(date.fromisoformat(day.day))):
+            rise, set_, hours = times
+            day.sunrise = rise.isoformat() if rise else None
+            day.sunset = set_.isoformat() if set_ else None
+            day.daylight_hours = round(hours, 2)
+
+    def add_switches(
+        self,
+        on: dict[str, list[tuple[datetime, datetime]]],
+        watts: dict[str, float],
+        category: dict[str, str],
+        since: datetime | None,
+        until: datetime,
+        amb: Ambient | None = None,
+    ) -> None:
+        """Count on-time, energy and switch-ons for the part of each on-period in (since, until]."""
+        for eid, spans in on.items():
+            w = watts.get(eid) or 0.0
+            for a, b in spans:
+                if a > until or (since is not None and b <= since):
+                    continue
+                if (since is None or a > since) and a <= until:
+                    self._switched_on(eid, a, category.get(eid) == "lighting", amb)
+                a, b = max(a, since) if since else a, min(b, until)
+                while a < b:
+                    local = a.astimezone(self.tz)
+                    midnight = datetime.combine(local.date() + timedelta(days=1), time(), self.tz)
+                    seg_end = min(b, midnight)
+                    day = self._day(local.date())
+                    if day is not None:
+                        st = day.switches.setdefault(eid, {"on_minutes": 0.0, "kwh": 0.0, "starts": 0})
+                        secs = (seg_end - a).total_seconds()
+                        st["on_minutes"] = round(st["on_minutes"] + secs / 60, 2)
+                        st["kwh"] = round(st["kwh"] + w * secs / 3.6e6, 4)
+                    a = seg_end
+
+    def _switched_on(self, eid: str, t: datetime, is_light: bool, amb: Ambient | None) -> None:
+        local = t.astimezone(self.tz)
+        day = self._day(local.date())
+        if day is None:
+            return
+        day.switches.setdefault(eid, {"on_minutes": 0.0, "kwh": 0.0, "starts": 0})["starts"] += 1
+        if (
+            is_light
+            and local.hour >= 12
+            and (day.evening_lights_on is None or t < datetime.fromisoformat(day.evening_lights_on))
+        ):
+            day.evening_lights_on = t.isoformat()
+            day.evening_lights_lux = amb.lux(t) if amb else None
+
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(asdict(self.state), indent=1), encoding="utf-8")
         tmp.replace(self.path)
+        if self._history_changed:
+            tmp = self.history_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.history), encoding="utf-8")
+            tmp.replace(self.history_path)
+            self._history_changed = False
