@@ -27,6 +27,7 @@ def sum_series(series_list: list[list[tuple[datetime, float]]]) -> StepSeries:
 class HomeAssistant:
     def __init__(self, url: str, token: str, client: httpx.Client | None = None):
         self._url = url
+        self.names: dict[str, str] = {}  # of the switched entities last found
         self._client = client or httpx.Client(timeout=30, headers={"Authorization": f"Bearer {token}"})
 
     def config(self) -> dict:
@@ -90,10 +91,18 @@ class HomeAssistant:
             rule = next((x for x in loads if x.matches(eid)), None)
             if rule is not None:
                 out[eid] = rule
+                self.names[eid] = str((st.get("attributes") or {}).get("friendly_name") or eid).strip()
         return out
 
-    def dispatches(self, pattern: str, now: datetime) -> list[tuple[datetime, datetime]]:
-        """Smart-charging slots that have run or are running, from the Octopus Energy integration."""
+    def raw_history(self, ids: list[str], start: datetime, end: datetime) -> dict[str, list[tuple[datetime, str]]]:
+        """Each entity's states as Home Assistant has them, oldest first."""
+        return self._history(ids, start, end) if ids else {}
+
+    def dispatches(
+        self, pattern: str, now: datetime, planned: list[tuple[datetime, datetime]] | None = None
+    ) -> list[tuple[datetime, datetime]]:
+        """Smart-charging slots that have run or are running, from the Octopus Energy integration.
+        Slots still to come are added to ``planned``."""
         r = self._client.get(f"{self._url}/api/states")
         r.raise_for_status()
         out = []
@@ -107,6 +116,8 @@ class HomeAssistant:
                     # A planned slot can still be cancelled, so it only counts once it is under way.
                     if key != "planned_dispatches" or a <= now < b:
                         out.append((a, b))
+                    elif planned is not None and a > now:
+                        planned.append((a, b))
         return out
 
     def on_off_history(self, ids: list[str], start: datetime, end: datetime) -> dict[str, Changes]:

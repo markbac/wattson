@@ -59,7 +59,12 @@ def test_gas_day_is_judged_against_its_weather():
     state, attrs = out["gas_vs_weather"]
     assert state == pytest.approx(50.0, abs=0.1)
     assert attrs["unusual"] is True
-    assert out["thermostat_saving"][0] > 0
+    assert "thermostat_saving" not in out  # that needs every season
+    gas, temps = winter(365)
+    # 13 of every 20 days are below 13 °C, but the mildest need less than a degree day's worth.
+    out = house.gas_insights(gas, temps, 0.85)
+    assert out["thermostat_saving"][1]["heating_days_per_year"] == pytest.approx(365 * 12 / 20, abs=3)
+    assert out["thermostat_saving"][0] == pytest.approx(10 * 219 * 0.08, abs=4)
 
 
 def test_room_cooling_and_warming_rates():

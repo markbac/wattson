@@ -13,6 +13,7 @@ from .tariff import Rates, half_hour
 
 SAMPLE_HOURS = 10 / 3600
 HISTORY_DAYS = 800
+EVENTS = 300  # kept for a day; the largest 50 once it is archived
 
 
 @dataclass
@@ -59,6 +60,7 @@ class State:
     today: Day | None = None
     yesterday: Day | None = None
     light_steps: list[dict] = field(default_factory=list)  # recent switchings: entities changed, meter step
+    lights: dict[str, dict] = field(default_factory=dict)  # entity -> name, watts and where those came from
 
 
 class Ledger:
@@ -77,6 +79,7 @@ class Ledger:
                 today=Day(**raw["today"]) if raw.get("today") else None,
                 yesterday=Day(**raw["yesterday"]) if raw.get("yesterday") else None,
                 light_steps=raw.get("light_steps") if isinstance(raw.get("light_steps"), list) else [],
+                lights=raw.get("lights") or {},
             )
         if self.history_path.exists():
             self.history = json.loads(self.history_path.read_text(encoding="utf-8"))
@@ -108,6 +111,8 @@ class Ledger:
     def _archive(self, day: Day | None) -> None:
         if day is not None and all(h["day"] != day.day for h in self.history):
             day.slots = {}  # only needed while the price can still change
+            largest = sorted(day.events, key=lambda e: e["watts"] * e["minutes"])[-50:]
+            day.events = sorted(largest, key=lambda e: e["start"])
             self.history = (self.history + [asdict(day)])[-HISTORY_DAYS:]
             self._history_changed = True
 
@@ -164,7 +169,7 @@ class Ledger:
                         "category": e.category or "unidentified",
                     }
                 )
-                day.events = day.events[-50:]
+                day.events = day.events[-EVENTS:]
         return added
 
     @staticmethod

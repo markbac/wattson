@@ -17,7 +17,7 @@ from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config
+from . import config, switches
 from .allocate import run
 from .ambient import Ambient
 from .hastats import HAStats
@@ -77,6 +77,39 @@ def replay(s, samples: list[Sample], rates: Rates, amb: Ambient, known_series=No
     return added
 
 
+def relearn_lights(s, samples: list[Sample], ha: HomeAssistant, tz) -> tuple[int, int]:
+    """Learn light wattages, and how long lights were on, from the days Home Assistant still has in detail.
+    Returns how many switchings and days were added."""
+    ledger = Ledger(s.state_dir / "state.json", tz)
+    rules = ha.switched_entities(s.switched_loads)
+    category = {eid: r.category for eid, r in rules.items()}
+    have = {o.get("t") for o in ledger.state.light_steps}
+    steps, filled = [], 0
+    by_day = {h["day"]: h for h in ledger.history}
+    for d in sorted({x.at.astimezone(tz).date() for x in samples}):
+        start = datetime.combine(d, time(), tz).astimezone(UTC)
+        end = datetime.combine(d + timedelta(days=1), time(), tz).astimezone(UTC)
+        history = ha.on_off_history(sorted(rules), start, end)
+        if not any(len(ch) > 1 for ch in history.values()):
+            continue
+        near = [x for x in samples if start <= x.at < end]
+        steps += [o for o in switches.steps(near, history, None, near[-1].at) if o["t"] not in have]
+        rec = by_day.get(d.isoformat())
+        if rec is not None and not rec["switches"]:
+            one = Ledger(s.state_dir / "unused.json", tz)
+            on = {eid: switches.intervals(ch, end) for eid, ch in history.items()}
+            one.add_switches(on, {}, category, start, end)
+            if one.state.today is not None and one.state.today.day == rec["day"]:
+                rec["switches"] = one.state.today.switches
+                filled += 1
+    ledger.state.light_steps = sorted(
+        switches.remember(steps, ledger.state.light_steps), key=lambda o: o.get("t") or "9999"
+    )
+    ledger.save()
+    ledger.save_history()
+    return len(steps), filled
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -100,6 +133,7 @@ def main() -> None:
             [Reading(t + timedelta(minutes=m), v, None) for t, v in stats.means[eid].items() for m in range(0, 60, 10)]
         )
     added = replay(s, samples, rates, amb, lambda a, b: ha.known_series(s.known_loads, a, b))
+    log.info("Learned from %d light switchings and filled in lights for %d days", *relearn_lights(s, samples, ha, tz))
     log.info("Added %d days%s", len(added), f": {added[0]} to {added[-1]}" if added else "")
 
 

@@ -48,6 +48,97 @@ function showTip(x, y, title, rows) {
 export const hideTip = () => { tip.hidden = true; };
 addEventListener("scroll", hideTip, { passive: true });
 
+// Zoom
+
+/**
+ * Lets a chart be drawn for part of its data. `make` draws from a spec; `cut` is how the spec is cut down to
+ * positions a to b. Labels along the bottom are picked again, as the original ones may all fall outside.
+ */
+function zoomable(spec, make, cut) {
+  const n = spec.labels.length;
+  const draw = make(spec);
+  draw.n = n;
+  /** The same chart without some of its series. */
+  draw.without = (names) => zoomable({
+    ...spec,
+    series: spec.series.filter((x) => !names.has(x.name)),
+    line: spec.line && !names.has(spec.line.name) ? spec.line : null,
+    range: names.size ? null : spec.range,
+  }, make, cut);
+  draw.part = (a, b) => {
+    const kept = spec.xTicks.filter(({ i }) => i >= a && i <= b).map(({ i, label }) => ({ i: i - a, label }));
+    const names = (spec.short ?? spec.labels).slice(a, b + 1);
+    const step = Math.max(1, Math.ceil(names.length / 8));
+    const xTicks = kept.length >= 4 ? kept : names.map((label, i) => ({ i, label })).filter(({ i }) => i % step === 0);
+    return make({ ...spec, ...cut(spec, (xs) => xs.slice(a, b + 1), a, b), labels: spec.labels.slice(a, b + 1), xTicks });
+  };
+  return draw;
+}
+
+const SMALLEST = 6;
+
+function zoomControls(plot) {
+  const full = plot.draw;
+  let a = 0, b = full.n - 1;
+  const set = (from, to) => {
+    const span = Math.max(SMALLEST - 1, Math.min(full.n - 1, to - from));
+    a = Math.max(0, Math.min(full.n - 1 - span, from));
+    b = a + span;
+    const all = a === 0 && b === full.n - 1;
+    plot.draw = all ? plot.source : plot.source.part(a, b);
+    plot.classList.toggle("zoomed", !all);
+    hideTip();
+    redraw(plot);
+    for (const x of [out, left, right, reset]) x.disabled = all;
+    left.disabled ||= a === 0;
+    right.disabled ||= b === full.n - 1;
+    inn.disabled = b - a + 1 <= SMALLEST;
+  };
+  const scale = (f) => { const mid = (a + b) / 2, half = ((b - a) * f) / 2; set(Math.round(mid - half), Math.round(mid + half)); };
+  const shift = (d) => { const by = Math.max(1, Math.round((b - a) / 2)) * d; set(a + by, b + by); };
+  const button = (text, label, onclick) => h("button", { type: "button", title: label, "aria-label": label, onclick }, text);
+  const inn = button("+", "Zoom in", () => scale(0.5));
+  const out = button("−", "Zoom out", () => scale(2));
+  const left = button("←", "Earlier", () => shift(-1));
+  const right = button("→", "Later", () => shift(1));
+  const reset = button("Reset", "Show everything", () => set(0, full.n - 1));
+  for (const x of [out, left, right, reset]) x.disabled = true;
+
+  // Drag across the chart with a mouse or pen. Touch is left for scrolling and the tooltip, so it uses the buttons.
+  let from = null;
+  const box = h("div", { class: "zoom-box", hidden: true });
+  plot.after(box);
+  const x = (e) => e.clientX - plot.getBoundingClientRect().left;
+  plot.addEventListener("pointerdown", (e) => {
+    if (e.button === 0 && e.pointerType !== "touch") { from = x(e); e.preventDefault(); plot.setPointerCapture?.(e.pointerId); }
+  });
+  plot.addEventListener("pointermove", (e) => {
+    if (from == null) return;
+    const to = x(e);
+    box.hidden = Math.abs(to - from) < 8;
+    box.style.left = `${plot.offsetLeft + Math.min(from, to)}px`;
+    box.style.width = `${Math.abs(to - from)}px`;
+    box.style.top = `${plot.offsetTop + 10}px`;
+    box.style.height = `${plot.offsetHeight - 34}px`;
+  });
+  const end = (e) => {
+    if (from == null) return;
+    const [lo, hi] = [from, x(e)].sort((p, q) => p - q);
+    from = null;
+    box.hidden = true;
+    const g = plot.firstChild?.geometry;
+    if (e.type !== "pointerup" || hi - lo < 8 || !g) return;
+    const at = (px) => Math.max(0, Math.min(g.n - 1, g.band ? Math.floor((px - g.left) / g.step) : Math.round((px - g.left) / g.step)));
+    const start = a;
+    set(start + at(lo), start + at(hi));
+  };
+  plot.addEventListener("pointerup", end);
+  plot.addEventListener("pointercancel", end);
+  plot.addEventListener("dblclick", () => set(0, full.n - 1));
+  plot.refresh = () => set(a, b);
+  return h("div", { class: "zoom", role: "group", "aria-label": "Zoom" }, inn, out, left, right, reset, h("span", {}, "Drag across the chart to zoom in"));
+}
+
 // Scales
 
 function niceTicks(lo, hi, n = 4) {
@@ -73,6 +164,7 @@ function frame({ w, height = 220, n, lo, hi, yFmt, xTicks, left = 46, right = 10
   const step = band ? iw / n : iw / Math.max(1, n - 1);
   const x = (i) => left + (band ? (i + 0.5) * step : i * step);
   const root = s("svg", { width: w, height, viewBox: `0 0 ${w} ${height}`, role: "img", tabindex: 0 });
+  root.geometry = { left, step, band, n };
   for (const t of ticks) {
     root.append(
       s("line", { x1: left, x2: w - right, y1: y(t), y2: y(t), class: t === 0 || t === lo ? "base" : "grid" }),
@@ -125,12 +217,21 @@ function column(x, y, w, hgt, round) {
   return `M${x},${y + hgt}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + hgt}Z`;
 }
 
-/** Stacked columns, with an optional line in the same unit. */
-export function columns({ labels, series, line, yFmt, fmt = yFmt, xTicks, total, height }) {
+const part = (x, cut) => x && { ...x, values: cut(x.values) };
+
+/** Stacked columns, with an optional line in the same unit, or a range each total is likely to fall in. */
+export const columns = (spec) =>
+  zoomable(spec, drawColumns, (o, cut) => ({
+    series: o.series.map((x) => part(x, cut)),
+    line: part(o.line, cut),
+    range: o.range && { lo: cut(o.range.lo), hi: cut(o.range.hi) },
+  }));
+
+function drawColumns({ labels, series, line, range, yFmt, fmt = yFmt, xTicks, total, height }) {
   return (w) => {
     const n = labels.length;
     const sums = labels.map((_, i) => series.reduce((a, x) => a + (x.values[i] || 0), 0));
-    const hi = Math.max(0.001, ...sums, ...(line ? finite(line.values) : []));
+    const hi = Math.max(0.001, ...sums, ...(line ? finite(line.values) : []), ...(range ? finite(range.hi) : []));
     const f = frame({ w, height, n, lo: 0, hi, yFmt, xTicks, band: true });
     const bw = Math.max(1, Math.min(24, f.step > 6 ? f.step * 0.72 : f.step - 1));
     const hover = s("rect", { y: f.top, height: f.ih, width: Math.max(f.step, 2), class: "hover", visibility: "hidden" });
@@ -146,11 +247,19 @@ export function columns({ labels, series, line, yFmt, fmt = yFmt, xTicks, total,
       });
     }
     if (line) f.root.append(...path(line, f));
+    if (range) {
+      for (let i = 0; i < n; i++) {
+        if (range.lo[i] == null) continue;
+        const x = f.x(i), y0 = f.y(range.lo[i]), y1 = f.y(range.hi[i]), cap = Math.min(5, bw / 2);
+        f.root.append(s("path", { d: `M${x},${y0}V${y1}M${x - cap},${y0}H${x + cap}M${x - cap},${y1}H${x + cap}`, class: "range" }));
+      }
+    }
     readout(f, n, true, (i) => {
       const rows = series.filter((x) => x.values[i] != null).map((x) => ({ name: x.name, value: fmt(x.values[i]), color: x.color }));
       if (line?.values[i] != null) rows.push({ name: line.name, value: fmt(line.values[i]), color: line.color });
       if (!rows.length) return { title: labels[i], rows: [{ name: "No data", value: "" }] };
       if (total && series.length > 1) rows.push({ name: "Total", value: fmt(sums[i]) });
+      if (range?.lo[i] != null) rows.push({ name: "likely range", value: `${fmt(range.lo[i])} to ${fmt(range.hi[i])}` });
       return { title: labels[i], rows };
     }, (i) => {
       hover.setAttribute("visibility", i < 0 ? "hidden" : "visible");
@@ -176,9 +285,12 @@ function path(x, f) {
 }
 
 /** Lines on one axis. */
-export function lines({ labels, series, yFmt, fmt = yFmt, xTicks, zero = false, height }) {
+export const lines = (spec) => zoomable(spec, drawLines, (o, cut) => ({ series: o.series.map((x) => part(x, cut)) }));
+
+function drawLines({ labels, series, yFmt, fmt = yFmt, xTicks, zero = false, height }) {
   return (w) => {
     const vals = series.flatMap((x) => finite(x.values));
+    if (!vals.length) vals.push(0, 1);
     const lo = zero ? 0 : Math.min(...vals), hi = Math.max(...vals);
     const f = frame({ w, height, n: labels.length, lo, hi, yFmt, xTicks });
     const cross = s("line", { y1: f.top, y2: f.top + f.ih, class: "cross", visibility: "hidden" });
@@ -202,8 +314,11 @@ export function lines({ labels, series, yFmt, fmt = yFmt, xTicks, zero = false, 
   };
 }
 
-/** Power through one day, stacked by category, over a strip showing the price. */
-export function dayStack({ labels, series, price, full, yFmt, xTicks }) {
+/** Power through one day, stacked by category, over a strip showing the price. `price` has one value per step. */
+export const dayStack = (spec) =>
+  zoomable(spec, drawDay, (o, cut) => ({ series: o.series.map((x) => part(x, cut)), price: cut(o.price) }));
+
+function drawDay({ labels, series, price, full, yFmt, xTicks }) {
   return (w) => {
     const n = labels.length;
     const sums = labels.map((_, i) => series.reduce((a, x) => a + (x.values[i] || 0), 0));
@@ -221,14 +336,14 @@ export function dayStack({ labels, series, price, full, yFmt, xTicks }) {
     }
     price.forEach((p, i) => {
       if (p == null) return;
-      const cell = (f.iw / 48);
-      f.root.append(s("rect", { x: f.left + i * cell, y: f.top + f.ih + 1, width: cell, height: 5, class: p >= full ? "p-full" : "p-cheap" }));
+      const cell = f.iw / n;
+      f.root.append(s("rect", { x: f.left + i * cell, y: f.top + f.ih + 1, width: cell + 0.3, height: 5, class: p >= full ? "p-full" : "p-cheap" }));
     });
     const cross = s("line", { y1: f.top, y2: f.top + f.ih, class: "cross", visibility: "hidden" });
     f.root.append(cross);
     readout(f, n, true, (i) => {
       const rows = series.filter((x) => x.values[i] >= 1).reverse().map((x) => ({ name: x.name, value: yFmt(x.values[i]), color: x.color }));
-      const p = price[Math.floor((i * 48) / n)];
+      const p = price[i];
       rows.push({ name: "Total", value: yFmt(sums[i]) });
       if (p != null) rows.push({ name: "per kWh", value: `${p.toFixed(1)}p` });
       return { title: labels[i], rows };
@@ -376,11 +491,22 @@ export function segments({ parts, fmt }) {
   };
 }
 
-function legend(items) {
+/** Names the colours. Where the chart can be redrawn without a series, clicking its name hides or shows it. */
+function legend(items, plot) {
+  const full = plot?.draw, hidden = new Set();
   return h("ul", { class: "legend" }, items.map((x) => {
     const key = h("span", { class: x.line ? "key line-key" : "key" });
     key.style.background = x.color;
-    return h("li", {}, key, x.name);
+    if (!full?.without) return h("li", {}, key, x.name);
+    const b = h("button", { type: "button", "aria-pressed": "true", title: "Click to hide or show", onclick: () => {
+      if (hidden.has(x.name)) hidden.delete(x.name);
+      else if (hidden.size < items.length - 1) hidden.add(x.name); // never all of them
+      b.setAttribute("aria-pressed", String(!hidden.has(x.name)));
+      plot.source = hidden.size ? full.without(hidden) : full;
+      if (plot.refresh) plot.refresh();
+      else { plot.draw = plot.source; redraw(plot); }
+    } }, key, x.name);
+    return h("li", {}, b);
   }));
 }
 
@@ -389,13 +515,18 @@ function table({ head, rows }) {
 }
 export { table };
 
+function redraw(plot) {
+  if (!plot.drawnAt) return;
+  plot.replaceChildren(plot.draw(plot.drawnAt));
+  plot.firstChild.setAttribute("aria-label", plot.label);
+}
+
 const watcher = new ResizeObserver((entries) => {
   for (const { target, contentRect } of entries) {
     const w = Math.floor(contentRect.width);
     if (w > 0 && w !== target.drawnAt) {
       target.drawnAt = w;
-      target.replaceChildren(target.draw(w));
-      target.firstChild.setAttribute("aria-label", target.label);
+      redraw(target);
     }
   }
 });
@@ -409,11 +540,12 @@ export function card({ title, says, draw, keys, numbers, how, wide, empty }) {
   if (empty) {
     box.append(h("p", { class: "empty" }, empty));
   } else {
-    if (keys?.length > 1) box.append(legend(keys));
     const plot = h("div", { class: "plot" });
-    plot.draw = draw;
+    plot.draw = plot.source = draw;
+    if (keys?.length > 1) box.append(legend(keys, plot));
     plot.label = title;
     box.append(plot);
+    if (draw.n >= 14) box.append(zoomControls(plot));
     watcher.observe(plot);
   }
   const foot = h("div", { class: "foot" });
