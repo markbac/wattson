@@ -14,6 +14,7 @@ from . import sun
 from .analytics import fit_line
 from .appliances import LOOK_BACK, ApplianceLog, summary
 from .config import Settings
+from .devices import DeviceStore, find, usage
 from .hastats import HAStats
 from .homeassistant import HomeAssistant
 from .ledger import Day
@@ -517,9 +518,10 @@ class HouseInsights:
         lon: float | None = None,
         ha: HomeAssistant | None = None,
         timeline: Timeline | None = None,
+        devices: DeviceStore | None = None,
     ):
         self.s, self.meter, self.stats, self.rates = s, meter, stats, rates
-        self.lat, self.lon, self.ha, self.timeline = lat, lon, ha, timeline
+        self.lat, self.lon, self.ha, self.timeline, self.devices = lat, lon, ha, timeline, devices
         self.forecast: dict[date, float] = {}  # mean temperature of the days ahead, from Home Assistant
         self.log = ApplianceLog(s.state_dir / "appliances.json")
         self.weather: OpenMeteo | None = None
@@ -588,6 +590,20 @@ class HouseInsights:
             self._refresh_runs(now)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not read appliance runs: %s", type(e).__name__)
+
+        try:
+            self._refresh_devices(now)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Could not look for devices that measure power: %s", type(e).__name__)
+
+    def _refresh_devices(self, now: datetime) -> None:
+        if self.devices is None or self.ha is None:
+            return
+        found = find(*self.stats.registries(), self.ha.states())
+        if found:
+            self.stats.refresh([d["entity"] for d in found], now, timedelta(days=31))
+        prices = price_by_hour(list(self.meter.rows["electricity"].values())[-1600:], self.rates)
+        self.devices.set_found(found, usage(found, self.stats.means, prices, self.rates, now))
 
     def _refresh_runs(self, now: datetime) -> None:
         watched = {n: a for n, a in self.s.house.appliances.items() if a.state}

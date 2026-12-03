@@ -1,18 +1,21 @@
-"""The dashboard's web server. It is read-only and has no login, so keep it on your home network.
+"""The dashboard's web server. It has no login, so keep it on your home network.
 
 Requests never touch the polling loop's data: the loop hands over finished documents, and the server sends them.
+The one thing a visitor can change is which category a device belongs to.
 """
 
 from __future__ import annotations
 
 import gzip
 import hashlib
+import ipaddress
 import json
 import logging
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
+from .devices import DeviceStore, Refused
 from .timeline import Timeline
 
 log = logging.getLogger(__name__)
@@ -23,6 +26,7 @@ PAGES = {
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
 JSON_TYPE = "application/json; charset=utf-8"
+MOST_BYTES = 2000
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
     "img-src 'self' data:; base-uri 'none'; form-action 'none'",
@@ -41,8 +45,18 @@ class Document:
 
 
 class Dashboard:
-    def __init__(self, host: str, port: int, timeline: Timeline):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        timeline: Timeline,
+        devices: DeviceStore | None = None,
+        editable: bool = True,
+        names: list[str] | None = None,
+    ):
         self.timeline = timeline
+        self.devices = devices if editable else None
+        self._names = {n.lower() for n in names or []}
         self._docs = {
             path: Document((files("wattson") / "web" / name).read_bytes(), kind) for path, (name, kind) in PAGES.items()
         }
@@ -57,6 +71,9 @@ class Dashboard:
                 dashboard.respond(self)
 
             do_HEAD = do_GET
+
+            def do_POST(self):
+                dashboard.change(self)
 
             def log_message(self, *args):
                 pass  # a line per request would drown the log
@@ -87,6 +104,57 @@ class Dashboard:
             body = self.timeline.read(path.removeprefix("/api/day/").removesuffix(".json"))
             return Document(body, JSON_TYPE) if body is not None else None
         return self._docs.get(path)
+
+    def _trusted(self, req: BaseHTTPRequestHandler) -> bool:
+        """Whether a change comes from this page, opened at an address of ours.
+        Another website can make a browser send requests here. It can't set the custom header without asking first,
+        which this server never allows, and checking the name stops one that points its own name at this machine."""
+        host = (req.headers.get("Host") or "").lower()
+        name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+        origin = req.headers.get("Origin")
+        if origin is not None and origin.lower().split("://", 1)[-1] != host:
+            return False
+        if (
+            req.headers.get("X-Wattson") != "1"
+            or (req.headers.get("Content-Type") or "").split(";")[0] != "application/json"
+        ):
+            return False
+        try:
+            ipaddress.ip_address(name.strip("[]"))
+            return True
+        except ValueError:
+            return name == "localhost" or name.endswith(".local") or name in self._names
+
+    def change(self, req: BaseHTTPRequestHandler) -> None:
+        req.close_connection = True  # a body we refuse to read would be taken for the next request
+        if req.path != "/api/device" or self.devices is None:
+            return self._answer(req, 404, {"error": "Changes are turned off."})
+        if not self._trusted(req):
+            return self._answer(
+                req, 403, {"error": "Wattson doesn't know this address. Add it under dashboard.names in config.yaml."}
+            )
+        try:
+            size = int(req.headers.get("Content-Length") or 0)
+            if not 0 < size <= MOST_BYTES:
+                raise Refused("That is too much to save.")
+            self.devices.assign(json.loads(req.rfile.read(size)))
+        except Refused as e:
+            return self._answer(req, 400, {"error": str(e)})
+        except (ValueError, RecursionError):
+            return self._answer(req, 400, {"error": "That isn't a change Wattson understands."})
+        view = self.devices.view()
+        self.put("devices", view)
+        self._answer(req, 200, view)
+
+    def _answer(self, req: BaseHTTPRequestHandler, status: int, data: dict) -> None:
+        body = json.dumps(data).encode()
+        req.send_response(status)
+        req.send_header("Content-Type", JSON_TYPE)
+        for k, v in HEADERS.items():
+            req.send_header(k, v)
+        req.send_header("Content-Length", str(len(body)))
+        req.end_headers()
+        req.wfile.write(body)
 
     def respond(self, req: BaseHTTPRequestHandler) -> None:
         doc = self._find(req.path.split("?")[0])

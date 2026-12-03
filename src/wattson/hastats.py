@@ -32,29 +32,40 @@ class HAStats:
         self.means: dict[str, dict[datetime, float]] = {}
         self.changes: dict[str, dict[datetime, float]] = {}
 
+    def registries(self) -> tuple[list[dict], list[dict], list[dict]]:
+        """Home Assistant's entities, devices and areas."""
+        kinds = ("entity", "device", "area")
+        return tuple(self._ask([{"type": f"config/{k}_registry/list"} for k in kinds]))
+
     def _fetch(self, ids: list[str], start: datetime) -> dict[str, list[dict]]:
+        (result,) = self._ask(
+            [
+                {
+                    "type": "recorder/statistics_during_period",
+                    "start_time": start.astimezone(UTC).isoformat(),
+                    "statistic_ids": ids,
+                    "period": "hour",
+                    "types": ["mean", "change"],
+                }
+            ]
+        )
+        return result
+
+    def _ask(self, requests: list[dict]) -> list:
         ws_url = "ws" + self._url.removeprefix("http") + "/api/websocket"
         with self._connect(ws_url, max_size=2**26, open_timeout=20) as ws:
             ws.recv(timeout=20)  # auth_required
             ws.send(json.dumps({"type": "auth", "access_token": self._token}))
             if json.loads(ws.recv(timeout=20)).get("type") != "auth_ok":
                 raise StatsError("Home Assistant refused the token")
-            ws.send(
-                json.dumps(
-                    {
-                        "id": 1,
-                        "type": "recorder/statistics_during_period",
-                        "start_time": start.astimezone(UTC).isoformat(),
-                        "statistic_ids": ids,
-                        "period": "hour",
-                        "types": ["mean", "change"],
-                    }
-                )
-            )
-            msg = json.loads(ws.recv(timeout=60))
-            if not msg.get("success"):
-                raise StatsError((msg.get("error") or {}).get("message", "statistics request failed"))
-            return msg["result"]
+            out = []
+            for i, request in enumerate(requests, 1):
+                ws.send(json.dumps({"id": i, **request}))
+                msg = json.loads(ws.recv(timeout=60))
+                if not msg.get("success"):
+                    raise StatsError((msg.get("error") or {}).get("message", f"{request['type']} failed"))
+                out.append(msg["result"])
+            return out
 
     def refresh(self, ids: list[str], now: datetime, history: timedelta = timedelta(days=400)) -> None:
         new = [i for i in ids if i not in self.means]

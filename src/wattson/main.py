@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from . import analytics, config, heartbeat, outlook, switches, views
 from .allocate import StepSeries, SumSeries, run
 from .ambient import Ambient
+from .devices import DeviceStore
 from .hastats import HAStats
 from .homeassistant import HomeAssistant
 from .house import HouseInsights
@@ -87,6 +88,7 @@ def cycle(
     wbuf: WeatherBuffer | None = None,
     timeline: Timeline | None = None,
     web: Dashboard | None = None,
+    devices: DeviceStore | None = None,
 ) -> float | None:
     """Run one poll. Returns the age of the newest meter reading in minutes, or None if there are none."""
     tz = ZoneInfo(s.timezone)
@@ -108,6 +110,8 @@ def cycle(
     if s.house.dispatching:
         rates.set_dispatches(ha.dispatches(s.house.dispatching, now, planned))
 
+    if devices is not None:  # categories may have been changed on the dashboard since the last poll
+        s.known_loads, s.category_labels = devices.loads(), devices.labels()
     known = ha.known_series(s.known_loads, start - timedelta(hours=1), now)
 
     # Lights and other switched loads: learn each one's wattage from new switchings, then take it out.
@@ -191,6 +195,8 @@ def house_cycle(
     pub.publish_insights(insights)
     if web is not None:
         web.put("history", views.history(house, insights, days, now, picture, ledger.state.lights))
+        if house.devices is not None:
+            web.put("devices", house.devices.view())
 
 
 def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: list[dict]) -> dict:
@@ -266,14 +272,16 @@ def main() -> None:
     wbuf = WeatherBuffer()
     ledger = Ledger(s.state_dir / "state.json", tz)
     house_due = 0.0
-    timeline = web = None
+    timeline = web = devices = None
     if s.dashboard.port:
         timeline = Timeline(s.state_dir / "days", tz)
         timeline.prune()
-        web = Dashboard(s.dashboard.host, s.dashboard.port, timeline)
+        devices = DeviceStore(s.state_dir / "devices.json", s.known_loads, s.categories)
+        s.known_loads, s.category_labels = devices.loads(), devices.labels()
+        web = Dashboard(s.dashboard.host, s.dashboard.port, timeline, devices, s.dashboard.editable, s.dashboard.names)
         web.start()
     meter, stats = MeterStore(s.state_dir / "meter.json", tz), HAStats(s.ha_url, s.ha_token)
-    house = HouseInsights(s, meter, stats, rates, lat, lon, ha, timeline)
+    house = HouseInsights(s, meter, stats, rates, lat, lon, ha, timeline, devices)
     pub = Publisher(s)
     pub.connect()
 
@@ -293,7 +301,7 @@ def main() -> None:
             if datetime.now(UTC).date() != rates_day and octo.tariff_code:
                 rates.update(fetch_rates(octo.http, octo.tariff_code, datetime.now(UTC) - timedelta(days=2)))
                 rates_day = datetime.now(UTC).date()
-            lag = cycle(s, octo, ha, ledger, pub, rates, buf, amb, tempest, wbuf, timeline, web)
+            lag = cycle(s, octo, ha, ledger, pub, rates, buf, amb, tempest, wbuf, timeline, web, devices)
             ok, msg = heartbeat.status(lag, s.max_lag_minutes, pub.connected)
             heartbeat.beat(octo.http, s.heartbeat_url, ok, msg, lag)
             if time.monotonic() >= house_due:

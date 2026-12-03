@@ -137,7 +137,9 @@ BINARY_INSIGHTS = {
 }
 
 
-def label(category: str) -> str:
+def label(category: str, own: dict[str, str] | None = None) -> str:
+    if own and category in own:
+        return own[category]
     return LABELS.get(category, category.replace("_", " ").title())
 
 
@@ -145,6 +147,7 @@ class Publisher:
     def __init__(self, s: Settings):
         self.s = s
         self.tz = ZoneInfo(s.timezone)
+        self._announced: tuple | None = None
         self.insights = INSIGHTS | {
             appliance_key(name): (
                 f"{name} last use cost",
@@ -217,9 +220,13 @@ class Publisher:
             **extra,
         )
 
+    def _labels(self) -> dict[str, str]:
+        return getattr(self.s, "category_labels", {})
+
     def _discovery(self) -> None:
+        self._announced = (list(self.s.categories), dict(self._labels()))
         for cat in self.s.categories:
-            name = label(cat)
+            name = label(cat, self._labels())
             self._sensor(
                 f"{cat}_power",
                 f"{name} power",
@@ -300,6 +307,8 @@ class Publisher:
                 )
 
     def publish(self, day: Day, power_now: dict[str, float], floor_w: float, lag_min: float, standing_p: float) -> None:
+        if self._announced != (self.s.categories, self._labels()):
+            self._discovery()  # a category was added on the dashboard
         pub = self.client.publish
         midnight = datetime.combine(date.fromisoformat(day.day), time(), self.tz).isoformat()
 

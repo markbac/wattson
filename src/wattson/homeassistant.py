@@ -94,6 +94,11 @@ class HomeAssistant:
                 self.names[eid] = str((st.get("attributes") or {}).get("friendly_name") or eid).strip()
         return out
 
+    def states(self) -> list[dict]:
+        r = self._client.get(f"{self._url}/api/states")
+        r.raise_for_status()
+        return r.json()
+
     def raw_history(self, ids: list[str], start: datetime, end: datetime) -> dict[str, list[tuple[datetime, str]]]:
         """Each entity's states as Home Assistant has them, oldest first."""
         return self._history(ids, start, end) if ids else {}

@@ -25,6 +25,21 @@ function s(tag, attrs = {}, ...children) {
 
 const text = (x, y, str, cls = "axis", anchor = "middle") => s("text", { x, y, class: cls, "text-anchor": anchor }, str);
 
+// Colour. A name such as "hatch-3" is the third colour with stripes, for categories past the eight plain ones.
+
+const isHatch = (c) => c?.startsWith("hatch-");
+const svgFill = (c) => (isHatch(c) ? `url(#${c})` : c);
+export function paint(el, c) {
+  if (isHatch(c)) el.classList.add(c);
+  else el.style.background = c;
+}
+const defs = s("svg", { width: 0, height: 0, class: "defs", "aria-hidden": "true" });
+for (let i = 1; i <= 8; i++) {
+  defs.append(s("pattern", { id: `hatch-${i}`, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
+    s("rect", { width: 6, height: 6, fill: `var(--c${i})` }), s("rect", { width: 2, height: 6, class: "hatch-line" })));
+}
+document.body.append(defs);
+
 // Tooltip
 
 const tip = h("div", { class: "tip", role: "status", hidden: true });
@@ -35,7 +50,7 @@ function showTip(x, y, title, rows) {
     h("div", { class: "tip-title" }, title),
     ...rows.map((r) => {
       const key = h("span", { class: "tip-key" });
-      if (r.color) key.style.background = r.color;
+      if (r.color) paint(key, r.color);
       return h("div", { class: "tip-row" }, key, h("b", {}, r.value), h("span", {}, r.name));
     }),
   );
@@ -243,7 +258,7 @@ function drawColumns({ labels, series, line, range, yFmt, fmt = yFmt, xTicks, to
         const y0 = f.y(base), y1 = f.y((base += x.values[i]));
         const gap = k > 0 && y0 - y1 > 4 ? 2 : 0;
         if (y0 - y1 - gap <= 0) return;
-        f.root.append(s("path", { d: column(f.x(i) - bw / 2, y1, bw, y0 - y1 - gap, k === parts.length - 1), fill: x.color }));
+        f.root.append(s("path", { d: column(f.x(i) - bw / 2, y1, bw, y0 - y1 - gap, k === parts.length - 1), fill: svgFill(x.color) }));
       });
     }
     if (line) f.root.append(...path(line, f));
@@ -332,7 +347,7 @@ function drawDay({ labels, series, price, full, yFmt, xTicks }) {
         up.push(`${a.toFixed(1)},${y1.toFixed(1)}`, `${b.toFixed(1)},${y1.toFixed(1)}`);
         down.push(`${a.toFixed(1)},${y0.toFixed(1)}`, `${b.toFixed(1)},${y0.toFixed(1)}`);
       }
-      f.root.append(s("path", { d: `M${up.join("L")}L${down.reverse().join("L")}Z`, fill: x.color }));
+      f.root.append(s("path", { d: `M${up.join("L")}L${down.reverse().join("L")}Z`, fill: svgFill(x.color) }));
     }
     price.forEach((p, i) => {
       if (p == null) return;
@@ -461,7 +476,7 @@ export function bars({ items, fmt }) {
     h("div", { class: "bars" }, items.map((x) => {
       const fill = h("span", { class: "bar-fill" });
       fill.style.width = `${Math.max(0.5, (72 * x.value) / max)}%`;
-      fill.style.background = x.color || "var(--c1)";
+      paint(fill, x.color || "var(--c1)");
       return h("div", { class: "bar-row", title: x.hint || "" }, h("span", { class: "bar-name" }, x.name), h("span", { class: "bar-track" }, fill, h("span", { class: "bar-value" }, fmt(x.value))));
     }));
 }
@@ -476,7 +491,7 @@ export function segments({ parts, fmt }) {
       const label = fmt(p.value), width = (w * p.value) / sum;
       const b = h("span", { class: `seg${p.darkText ? " dark-text" : ""}`, tabIndex: 0 }, width > label.length * 8 + 18 ? label : "");
       b.style.flexGrow = p.value / sum;
-      b.style.background = p.color;
+      paint(b, p.color);
       const show = (e) => {
         const box = b.getBoundingClientRect();
         showTip(e.clientX ?? box.left + box.width / 2, e.clientY ?? box.top, p.name, [{ name: `${Math.round((100 * p.value) / sum)}% of the total`, value: label, color: p.color }]);
@@ -496,7 +511,7 @@ function legend(items, plot) {
   const full = plot?.draw, hidden = new Set();
   return h("ul", { class: "legend" }, items.map((x) => {
     const key = h("span", { class: x.line ? "key line-key" : "key" });
-    key.style.background = x.color;
+    paint(key, x.color);
     if (!full?.without) return h("li", {}, key, x.name);
     const b = h("button", { type: "button", "aria-pressed": "true", title: "Click to hide or show", onclick: () => {
       if (hidden.has(x.name)) hidden.delete(x.name);

@@ -130,6 +130,7 @@ Open `http://<your server>:8094`. With `network_mode: host` (the default in `com
 | Day by day | Any day in five-minute steps by category, with the price paid and the large loads noticed |
 | Electricity | Use and price by day, a heatmap of when, cost by category, weekday against weekend, always-on load |
 | Appliances and lights | What each smart light costs, and each run of appliances that report to Home Assistant |
+| Devices | Every plug, socket and appliance that measures its own power: name it, choose its category, see what it costs |
 | Gas and heating | Gas against the weather, when the boiler runs, and how each room holds its heat |
 | Car | What charging costs and when, and the cost per mile against petrol |
 | Bill | How this bill is adding up, and each month for a year or more |
@@ -138,9 +139,17 @@ Open `http://<your server>:8094`. With `network_mode: host` (the default in `com
 | Carbon | CO₂ by fuel, and the cleanest hours |
 | Guide | Where the data comes from, what the words mean, and what to be careful with |
 
-Every chart says how to read it and has its numbers as a table. Drag across one to zoom in, and click a name above it to hide that line. The page is read-only and loads nothing from the internet, but it has **no login**: anyone who can reach the port can see your energy use, which shows when you are home. Don't expose it to the internet.
+Every chart says how to read it and has its numbers as a table. Drag across one to zoom in, and click a name above it to hide that line. The page loads nothing from the internet, but it has **no login**: anyone who can reach the port can see your energy use, which shows when you are home. The one thing it can change is device categories; set `editable: false` to turn that off. Don't expose it to the internet.
 
 To show it inside Home Assistant, add a **Webpage** dashboard with that address. If you open Home Assistant over HTTPS, the page needs HTTPS too, so put it behind your reverse proxy.
+
+#### Device categories
+
+The Devices tab lists every device with a power sensor (W or kW) in Home Assistant. Each socket of a power strip is listed on its own if it has its own sensor. Choose a category, or make a new one, and from the next reading Wattson counts that device exactly and takes it out of the guesswork. New categories get their own sensors in Home Assistant. Choices are kept in `data/devices.json` and win over `known_loads`.
+
+For a strip, use the sockets or the whole strip, not both, or they would be counted twice. Days already recorded don't change.
+
+Saving works when the page is opened by IP address, `localhost` or a `.local` name. If you open it by another name, list that name under `dashboard.names`. This stops other websites from changing things through your browser.
 
 #### Filling in past days
 

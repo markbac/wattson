@@ -1,0 +1,261 @@
+"""Devices that measure their own power, and which category each one belongs to.
+
+Home Assistant says what there is: plugs, sockets of a power strip, appliances. The choice of category is made on
+the dashboard and kept in ``devices.json``. It adds to, and wins over, ``known_loads`` in the config file.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from collections.abc import Iterable
+from datetime import datetime, timedelta
+from pathlib import Path
+from statistics import quantiles
+
+from .config import KnownLoad
+from .tariff import Rates
+
+HOUR = timedelta(hours=1)
+SUFFIX = re.compile(r" (power|current consumption)$", re.I)  # says what is measured, not what it is
+MOST_TEXT = 40
+MOST_CATEGORIES = 20
+# Worked out by Wattson from what is left over, so nothing can be put in them.
+WORKED_OUT = {"always_on", "background", "unidentified"}
+SUGGESTED = {
+    "computing": "Computers and network",
+    "entertainment": "TV and entertainment",
+    "refrigeration": "Fridges and freezers",
+    "laundry": "Laundry",
+    "lighting": "Lighting",
+    "cooking": "Cooking",
+    "kettle": "Kettle",
+    "ev": "Car charging",
+    "heating": "Heaters and fans",
+}
+# Integrations whose power sensors are the whole house, or Wattson's own.
+NOT_DEVICES = {"octopus_energy"}
+
+
+class Refused(ValueError):
+    """A change that can't be made, with a reason to show."""
+
+
+def find(entities: list[dict], devices: list[dict], areas: list[dict], states: list[dict]) -> list[dict]:
+    """Every power sensor of a real device, with the device it is part of."""
+    by_id = {d["id"]: d for d in devices}
+    area = {a["area_id"]: a["name"] for a in areas}
+    state = {s["entity_id"]: s for s in states}
+    out = []
+    for e in entities:
+        s = state.get(e["entity_id"])
+        attrs = (s or {}).get("attributes") or {}
+        unit = attrs.get("unit_of_measurement")
+        if not s or not e["entity_id"].startswith("sensor.") or attrs.get("device_class") != "power":
+            continue
+        if unit not in ("W", "kW") or e.get("platform") in NOT_DEVICES or _ours(e):
+            continue
+        d = by_id.get(e.get("device_id") or "") or {}
+        parent = by_id.get(d.get("via_device_id") or "")
+        # A socket can be a device of its own that hangs off the strip. A hub or bridge doesn't count as one.
+        strip = parent if parent and _measures(parent["id"], entities, state) or _is_strip(parent) else None
+        name = _name(d) or attrs.get("friendly_name") or e["entity_id"]
+        try:
+            watts = float(s["state"]) * (1000 if unit == "kW" else 1)
+        except ValueError:
+            watts = None
+        out.append(
+            {
+                "entity": e["entity_id"],
+                "device": d.get("id"),
+                "parent": strip["id"] if strip else None,
+                "group": _name(strip) if strip else name,
+                "name": name,
+                "label": SUFFIX.sub("", str(attrs.get("friendly_name") or name).strip()),
+                "model": " ".join(x for x in (d.get("manufacturer"), d.get("model")) if x),
+                "area": area.get(d.get("area_id") or (strip or {}).get("area_id") or ""),
+                "unit": unit,
+                "watts": None if watts is None else round(watts, 1),
+            }
+        )
+    return sorted(out, key=lambda x: (x["group"].lower(), x["parent"] is not None, x["label"].lower()))
+
+
+def _name(d: dict | None) -> str:
+    return str((d or {}).get("name_by_user") or (d or {}).get("name") or "").strip()
+
+
+def _ours(e: dict) -> bool:
+    return e.get("platform") == "mqtt" and str(e.get("unique_id", "")).startswith("wattson_")
+
+
+def _measures(device: str, entities: list[dict], state: dict) -> bool:
+    return any(
+        e.get("device_id") == device
+        and ((state.get(e["entity_id"]) or {}).get("attributes") or {}).get("device_class") == "power"
+        for e in entities
+    )
+
+
+def _is_strip(d: dict | None) -> bool:
+    return bool(d) and bool(re.search(r"strip|socket|plug|outlet|power", f"{_name(d)} {d.get('model')}", re.I))
+
+
+def usage(
+    found: Iterable[dict],
+    means: dict[str, dict[datetime, float]],
+    prices: dict[datetime, float],
+    rates: Rates,
+    now: datetime,
+) -> dict[str, dict]:
+    """What each device used over the last 30 days, from Home Assistant's hourly averages."""
+    out = {}
+    for d in found:
+        scale = 1.0 if d["unit"] == "kW" else 0.001
+        hours = {t: v * scale for t, v in means.get(d["entity"], {}).items() if t > now - timedelta(days=30)}
+        if not hours:
+            continue
+        kwh = sum(hours.values())
+        pence = sum(k * prices.get(t, rates.pence(t)) for t, k in hours.items())
+        days = len(hours) / 24
+        level = sorted(hours.values())
+        out[d["entity"]] = {
+            "days": round(days, 1),
+            "kwh": round(kwh, 2),
+            "gbp": round(pence / 100, 2),
+            "gbp_per_year": round(pence / 100 * 365 / days) if days >= 1 else None,
+            # What it draws even in its quietest hours.
+            "idle_w": round(1000 * quantiles(level, n=10)[0]) if len(level) >= 24 else None,
+        }
+    return out
+
+
+class DeviceStore:
+    """Choices made on the dashboard. Used by the polling loop and the web server, so every access takes the lock."""
+
+    def __init__(self, path: Path, base: list[KnownLoad], categories: list[str]):
+        self.path = path
+        self._base = {k.entity_id: k for k in base}
+        self._built_in = [c for c in categories if c not in WORKED_OUT]
+        self._lock = threading.Lock()
+        self._chosen: dict[str, dict] = {}  # entity -> category (None to leave it out), name, unit
+        self._labels: dict[str, str] = {}  # categories made here
+        self._found: list[dict] = []
+        self._usage: dict[str, dict] = {}
+        if path.exists():
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            self._chosen, self._labels = raw.get("devices") or {}, raw.get("categories") or {}
+
+    def loads(self) -> list[KnownLoad]:
+        """Every device with a category, for the breakdown."""
+        with self._lock:
+            out = [k for e, k in self._base.items() if e not in self._chosen]
+            out += [KnownLoad(e, c["category"], c["unit"]) for e, c in self._chosen.items() if c["category"]]
+            return out
+
+    def labels(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._labels)
+
+    def set_found(self, found: list[dict], used: dict[str, dict]) -> None:
+        with self._lock:
+            self._found, self._usage = found, used
+
+    def entities(self) -> list[str]:
+        with self._lock:
+            return [d["entity"] for d in self._found]
+
+    def view(self) -> dict:
+        with self._lock:
+            devices = []
+            for d in self._found:
+                chosen = self._chosen.get(d["entity"])
+                base = self._base.get(d["entity"])
+                devices.append(
+                    {
+                        **d,
+                        "category": chosen["category"] if chosen else base.category if base else None,
+                        "called": (chosen or {}).get("name") or "",
+                        "from_config": chosen is None and base is not None,
+                        "used": self._usage.get(d["entity"]),
+                    }
+                )
+            return {"devices": devices, "categories": self._categories(), "labels": dict(self._labels)}
+
+    def _categories(self) -> list[dict]:
+        keys = [*SUGGESTED, *self._built_in, *(k.category for k in self._base.values()), *self._labels]
+        return [{"key": k, "label": self._labels.get(k) or SUGGESTED.get(k)} for k in dict.fromkeys(keys)]
+
+    def assign(self, change: object) -> None:
+        """Put a device in a category: ``category`` is a key, or ``new_category`` a name for a new one.
+        Neither takes the device out of the breakdown."""
+        if not isinstance(change, dict):
+            raise Refused("That isn't a change Wattson understands.")
+        with self._lock:
+            found = {d["entity"]: d for d in self._found}
+            device = found.get(change.get("entity"))
+            if device is None:
+                raise Refused("Home Assistant no longer has that device.")
+            category, labels = self._category(change)
+            if category:
+                self._check_overlap(device, found)
+            self._labels = labels
+            self._chosen[device["entity"]] = {
+                "category": category,
+                "name": _text(change.get("name")),
+                "unit": device["unit"],
+            }
+            self._save()
+
+    def _category(self, change: dict) -> tuple[str | None, dict[str, str]]:
+        labels = dict(self._labels)
+        if new := _text(change.get("new_category")):
+            for c in self._categories():
+                if (c["label"] or c["key"].replace("_", " ")).lower() == new.lower():
+                    return c["key"], labels
+            key = re.sub(r"[^a-z0-9]+", "_", new.lower()).strip("_")
+            if not key:
+                raise Refused("Give the category a name with letters or numbers in it.")
+            if key in WORKED_OUT:
+                raise Refused("Wattson works that one out itself. Please choose another name.")
+            if len(labels) >= MOST_CATEGORIES:
+                raise Refused(f"There can be {MOST_CATEGORIES} categories of your own at most.")
+            labels[key] = new
+            return key, labels
+        key = change.get("category")
+        if key is None or key == "":
+            return None, labels
+        if not isinstance(key, str) or key not in {c["key"] for c in self._categories()}:
+            raise Refused("That category doesn't exist.")
+        if key not in labels and key not in self._built_in and key in SUGGESTED:
+            labels[key] = SUGGESTED[key]
+        return key, labels
+
+    def _check_overlap(self, device: dict, found: dict[str, dict]) -> None:
+        """A strip's total already holds its sockets, so counting both would count them twice."""
+        for d in found.values():
+            chosen, base = self._chosen.get(d["entity"]), self._base.get(d["entity"])
+            if not (chosen["category"] if chosen else base):
+                continue
+            if d["parent"] and d["parent"] == device["device"]:
+                raise Refused(
+                    "Some of its sockets already have a category. Use the sockets or the whole strip, not both."
+                )
+            if device["parent"] and device["parent"] == d["device"]:
+                raise Refused("The whole strip already has a category. Take that off first to use its sockets.")
+
+    def _save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"devices": self._chosen, "categories": self._labels}, indent=1), encoding="utf-8")
+        tmp.replace(self.path)
+
+
+def _text(x: object) -> str:
+    """Short plain text from outside."""
+    if x is None:
+        return ""
+    if not isinstance(x, str):
+        raise Refused("Names have to be text.")
+    return " ".join("".join(c for c in x if c.isprintable()).split())[:MOST_TEXT]
