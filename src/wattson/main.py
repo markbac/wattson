@@ -6,9 +6,10 @@ import logging
 import signal
 import time
 from datetime import UTC, datetime, timedelta
+from fnmatch import fnmatch
 from zoneinfo import ZoneInfo
 
-from . import analytics, config, heartbeat, outlook, switches, views
+from . import alerts, analytics, backup, config, heartbeat, outlook, smartcharge, switches, views
 from .allocate import StepSeries, SumSeries, run
 from .ambient import Ambient
 from .devices import DeviceStore
@@ -20,7 +21,8 @@ from .meter import MeterStore
 from .models import Sample
 from .octopus import Octopus
 from .publish import Publisher
-from .tariff import Rates, fetch_rates
+from .tariff import Rates, fetch_rates, half_hour
+from .tariffwatch import TariffWatch
 from .tempest import Reading, Tempest, TempestListener, Weather
 from .timeline import Timeline
 from .web import Dashboard
@@ -89,6 +91,7 @@ def cycle(
     timeline: Timeline | None = None,
     web: Dashboard | None = None,
     devices: DeviceStore | None = None,
+    phone: alerts.Alerts | None = None,
 ) -> float | None:
     """Run one poll. Returns the age of the newest meter reading in minutes, or None if there are none."""
     tz = ZoneInfo(s.timezone)
@@ -107,12 +110,14 @@ def cycle(
         update_weather(tempest, wbuf, amb, start - timedelta(hours=1), now)
 
     planned: list[tuple[datetime, datetime]] = []
-    if s.house.dispatching:
-        rates.set_dispatches(ha.dispatches(s.house.dispatching, now, planned))
+    cheap = ha.dispatches(s.house.dispatching, now, planned) if s.house.dispatching else []
 
     if devices is not None:  # categories may have been changed on the dashboard since the last poll
         s.known_loads, s.category_labels = devices.loads(), devices.labels()
     known = ha.known_series(s.known_loads, start - timedelta(hours=1), now)
+    if s.house.dispatching:
+        cheap += smart_charging(s, ha, ledger, known.get("ev"), planned, start, now, tz)
+        rates.set_dispatches(cheap)
 
     # Lights and other switched loads: learn each one's wattage from new switchings, then take it out.
     rules = ha.switched_entities(s.switched_loads)
@@ -172,7 +177,10 @@ def cycle(
             ledger.state.floor_w or floor,
         )
         insights.update(live_insights(day, amb, history, watts, ledger.state.light_steps))
-        insights.update(outlook.price_now(rates, planned, now))
+        price = outlook.price_now(rates, planned, now)
+        insights.update(price)
+        if phone is not None:
+            alerts.cheap_now(phone, price, s.tariff, now)
         pub.publish_insights(insights)
         if web is not None:
             as_of = allocations[-1].at if allocations else settle
@@ -184,19 +192,81 @@ def cycle(
     return lag
 
 
+def smart_charging(
+    s, ha: HomeAssistant, ledger: Ledger, power, planned: list, start: datetime, now: datetime, tz
+) -> list:
+    """Cheap half hours the charger knows about before Octopus lists them. Slots to come are added to ``planned``."""
+    try:
+        states = ha.states()
+        mode, text = smartcharge.entities(states)
+        # Only a tariff with these slots makes the house cheap while the car charges.
+        if mode is None or not any(fnmatch(x["entity_id"], s.house.dispatching) for x in states):
+            return []
+        modes = ha.raw_history([mode], start - timedelta(hours=1), now).get(mode, [])
+        slots = smartcharge.used(power, modes, start, now)
+        ledger.state.smart_slots = smartcharge.remember(ledger.state.smart_slots, slots, now)
+        running = half_hour(now) in slots
+        if modes and smartcharge.mode_at(sorted(modes), now) == smartcharge.SMART:
+            for a, b in smartcharge.schedule(text, now, tz):
+                if a > now or running:  # a slot that should be running but isn't may have been dropped
+                    planned.append((max(a, now), b))
+    except Exception as e:  # noqa: BLE001 - the bill will put the cost right
+        log.warning("Could not read the charger's schedule: %s", type(e).__name__)
+    return smartcharge.spans({datetime.fromisoformat(x) for x in ledger.state.smart_slots})
+
+
 def house_cycle(
-    house: HouseInsights, octo: Octopus, ledger: Ledger, pub: Publisher, now: datetime, web: Dashboard | None = None
+    house: HouseInsights,
+    octo: Octopus,
+    ledger: Ledger,
+    pub: Publisher,
+    now: datetime,
+    web: Dashboard | None = None,
+    watch: TariffWatch | None = None,
+    phone: alerts.Alerts | None = None,
 ) -> None:
     house.refresh(octo, now)
+    elec, gas = house.meter.complete_days("electricity"), house.meter.complete_days("gas")
+    if watch is not None:
+        watch.learn(elec)
     days = ledger.completed_days() + ([ledger.state.today] if ledger.state.today else [])
     insights = house.insights(days, now)
     ahead, picture = outlook.build(house, now)
     insights |= ahead
+    saved = keep_backup(house.s.state_dir, house.rates.tz, phone, now)
+    if saved:
+        insights["last_backup"] = (saved["latest"], {k: v for k, v in saved.items() if k != "latest"})
     pub.publish_insights(insights)
+    if phone is not None:
+        temps, costs = house.temps(now), alerts.day_costs(elec, gas)
+        alerts.base_load(phone, insights, now)
+        if not house.meter.filling:
+            alerts.weekly(phone, costs, temps, now)
+            alerts.cold_spell(phone, picture.get("days") or [], costs, temps, now)
+        if watch is not None:
+            alerts.price_change(phone, watch.coming, watch.change, now)
     if web is not None:
-        web.put("history", views.history(house, insights, days, now, picture, ledger.state.lights))
+        web.put("history", views.history(house, insights, days, now, picture, ledger.state.lights, watch, saved))
         if house.devices is not None:
             web.put("devices", house.devices.view())
+
+
+def keep_backup(state_dir, tz, phone: alerts.Alerts | None, now: datetime) -> dict | None:
+    """Make tonight's backup if it is due, and speak up if backups are in trouble. Returns how they stand."""
+    problem = None
+    try:
+        backup.make(state_dir, now, tz)
+    except (OSError, backup.BackupError) as e:
+        log.exception("Could not make a backup")
+        problem = str(e) if isinstance(e, backup.BackupError) else "The backup couldn't be written. Is the disk full?"
+    state = backup.status(state_dir)
+    problem = problem or backup.trouble(state, now)
+    if phone is not None and problem:
+        # Keyed on the problem, so a second one isn't hidden behind the first.
+        phone.offer("backup", problem, "Wattson's backups need a look", problem, now, timedelta(days=3))
+    elif phone is not None:
+        phone.over("backup")
+    return state
 
 
 def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: list[dict]) -> dict:
@@ -256,6 +326,14 @@ def main() -> None:
             log.exception("Could not fetch tariff rates")
     rates = Rates(s.tariff, tz, periods)
     ha = HomeAssistant(s.ha_url, s.ha_token)
+    watch = TariffWatch(s.state_dir / "tariff.json", s.tariff, rates, tz)
+    phone = alerts.Alerts(
+        s.alerts,
+        lambda title, message, tag: ha.notify(s.alerts.notify, title, message, tag, s.alerts.link),
+        s.state_dir / "alerts.json",
+        tz,
+    )
+    watch_due = 0.0
     tempest = None
     if s.tempest_local:
         tempest = TempestListener()
@@ -298,16 +376,22 @@ def main() -> None:
     buf = Buffer()
     while not stop:
         try:
-            if datetime.now(UTC).date() != rates_day and octo.tariff_code:
+            if time.monotonic() >= watch_due:
+                watch_due = time.monotonic() + 1800
+                try:
+                    watch.follow(ha.states(), datetime.now(UTC))
+                except Exception as e:  # noqa: BLE001 - the prices it has will do for now
+                    log.warning("Could not read prices from Home Assistant: %s", type(e).__name__)
+            if datetime.now(UTC).date() != rates_day and octo.tariff_code and not watch.following:
                 rates.update(fetch_rates(octo.http, octo.tariff_code, datetime.now(UTC) - timedelta(days=2)))
                 rates_day = datetime.now(UTC).date()
-            lag = cycle(s, octo, ha, ledger, pub, rates, buf, amb, tempest, wbuf, timeline, web, devices)
+            lag = cycle(s, octo, ha, ledger, pub, rates, buf, amb, tempest, wbuf, timeline, web, devices, phone)
             ok, msg = heartbeat.status(lag, s.max_lag_minutes, pub.connected)
             heartbeat.beat(octo.http, s.heartbeat_url, ok, msg, lag)
             if time.monotonic() >= house_due:
                 house_due = time.monotonic() + 3600
                 try:
-                    house_cycle(house, octo, ledger, pub, datetime.now(UTC), web)
+                    house_cycle(house, octo, ledger, pub, datetime.now(UTC), web, watch, phone)
                     if house.meter.filling:
                         house_due = 0.0  # every poll until the past has been fetched
                 except Exception:  # noqa: BLE001 - the live breakdown matters more

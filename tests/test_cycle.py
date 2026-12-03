@@ -30,6 +30,9 @@ class FakeOctopus:
 
 
 class FakeHA:
+    def states(self):
+        return []
+
     def dispatches(self, pattern, now, planned=None):
         return []
 

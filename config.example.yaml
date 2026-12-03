@@ -69,7 +69,15 @@ switched_loads:
 #   names: [wattson.example.home]   # if you open it by a name: needed to save device categories
 #   editable: false                 # don't let the page change categories
 
-# Used when the Octopus rates API has nothing for your tariff. Pence per kWh.
+# Messages to your phone, through Home Assistant. Nothing is sent unless notify is set.
+# alerts:
+#   notify: notify.mobile_app_my_phone
+#   quiet: ["22:00", "07:30"]       # nothing is sent between these times
+#   off: [cheap]                    # kinds you don't want: cheap, base_load, cold, weekly, price, backup
+#   link: http://wattson.example.home/
+
+# Prices to start with, in pence per kWh. After that Wattson follows Home Assistant's Octopus Energy integration,
+# or what Octopus bills.
 tariff:
   peak_p: 35.85
   offpeak_p: 6.6

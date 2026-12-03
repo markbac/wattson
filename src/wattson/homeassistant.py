@@ -94,6 +94,12 @@ class HomeAssistant:
                 self.names[eid] = str((st.get("attributes") or {}).get("friendly_name") or eid).strip()
         return out
 
+    def notify(self, service: str, title: str, message: str, tag: str, link: str | None = None) -> None:
+        """Send a message to a phone. One with the same tag replaces the last."""
+        data = {"tag": tag} | ({"url": link, "clickAction": link} if link else {})
+        body = {"title": title, "message": message, "data": data}
+        self._client.post(f"{self._url}/api/services/notify/{service}", json=body).raise_for_status()
+
     def states(self) -> list[dict]:
         r = self._client.get(f"{self._url}/api/states")
         r.raise_for_status()

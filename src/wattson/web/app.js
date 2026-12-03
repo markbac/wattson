@@ -573,10 +573,29 @@ function billTab() {
         numbers: numbersOf("Day", dates.map(longDay), series, gbp),
         how: [COST_NOTE, "Electricity still to come is your average over the last four weeks, car included.", bill.weather_adjusted ? (H.outlook?.weather_service ? "Gas still to come follows the weather forecast, then what is normal for the time of year. A cold snap will push it up." : "Gas still to come follows the weather forecast, then assumes weather like the last fortnight's. A cold snap will push it up.") : "Gas still to come is your recent average. With an outdoor temperature sensor it would follow the forecast."],
       }),
+      pricesCard(),
       monthCard("Electricity each month", "e", C.house),
       monthCard("Gas each month", "g", C.gas),
     ),
   ];
+}
+
+const PRICE_SOURCE = {
+  home_assistant: "Followed automatically from Home Assistant's Octopus Energy integration, which has the prices a day ahead.",
+  billed: "Followed automatically from what Octopus billed lately.",
+  config: "Typed into Wattson's settings.",
+};
+
+function pricesCard() {
+  const t = data.history.tariff, next = t.coming;
+  const p = (v) => `${num(v, 2)}p`;
+  const list = [...(t.history ?? [])].reverse();
+  return h("section", { class: "card wide" }, h("h3", {}, "What you pay for electricity"),
+    h("p", { class: "says" }, `${p(t.full_p)} per kWh, or ${p(t.cheap_p)} from ${t.cheap_from} to ${t.cheap_to}, plus ${p(t.standing_p)} a day. ${PRICE_SOURCE[t.source]}`),
+    next ? h("p", { class: "says" }, h("b", {}, `From ${longDay(next.from)}: ${p(next.new.full_p)} and ${p(next.new.cheap_p)}.`)) : null,
+    list.length > 1 ? table({ head: ["From", "Full rate", "Cheap rate", "Change in the full rate"], rows: list.map((x, i) => [longDay(x.from), p(x.full_p), p(x.cheap_p), list[i + 1] ? `${x.full_p > list[i + 1].full_p ? "+" : "−"}${num(Math.abs(100 * (x.full_p / list[i + 1].full_p - 1)))}%` : null]) }) : null,
+    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
+      h("p", {}, "The table is worked out from your bills, so it starts when Octopus began giving costs. Forecasts and savings use the prices at the top, while past costs stay at what you paid then."))));
 }
 
 function byMonth(days) {
@@ -778,10 +797,8 @@ function savings() {
   const H = data.history, t = H.tariff;
   const days = H.days.filter((d) => d.e?.gbp != null);
   if (days.length < 28) return [intro("Try out changes against your own use."), h("p", { class: "empty" }, "This needs four weeks of settled costs.")];
-  const year = 365 / days.length;
   const full = H.full_price.kwh, fullGbp = H.full_price.gbp;
-  const houseKwh = sum(days.map((d) => d.e.kwh - d.e.ev)) * year;
-  const allKwh = sum(days.map((d) => d.e.kwh)) * year, allGbp = sum(days.map((d) => d.e.gbp)) * year;
+  const { house_kwh: houseKwh, house_gbp: houseGbp, all_kwh: allKwh, all_gbp: allGbp } = H.full_price;
   const thermostat = H.insights.thermostat_saving?.value ?? null;
   const gap = fullGbp / full - t.cheap_p / 100;
   const size = H.battery.find((b) => b.kwh === tryOut.battery);
@@ -798,7 +815,7 @@ function savings() {
       h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How this is worked out"), [how].flat().map((p) => h("p", {}, p)))));
   };
   return [
-    intro(`Try out changes against what your house really did. Each is scaled to a year from the ${days.length} days with costs, so seasons not covered yet can move the answer.`),
+    intro(`Try out changes against what your house really did. Each uses today's prices and is scaled to a year from the ${days.length} days with costs, so seasons not covered yet can move the answer.`),
     about("savings"),
     grid(
       tryCard("Run more overnight", (u) => slider("Share of full-price use moved", "move", 0, 50, 1, (v) => `${v}%`, u),
@@ -819,7 +836,7 @@ function savings() {
       () => { const x = H.outlook.solar.find((p) => p.kwp === tryOut.solar); return [`Worth about ${gbp(x.saved_gbp + (x.exported_kwh * tryOut.sell) / 100, 0)} a year`, `It would make ${num(x.made_kwh)} kWh: ${num(x.used_kwh)} used in the house, saving ${gbp(x.saved_gbp, 0)}, and ${num(x.exported_kwh)} sold for ${gbp((x.exported_kwh * tryOut.sell) / 100, 0)}.`]; },
       ["Takes the sunshine in each hour of the last year near you, and what the house used in that same hour, car left out. Savings are at the rate you would have paid.", "It assumes an unshaded roof facing roughly south. East or west makes about a fifth less; shade can halve it. A typical panel is about 0.45 kWp, so 4 kWp is nine panels.", "A battery would catch some of what is sold, so solar and battery savings overlap a little. Divide the installed price by the yearly figure to see how long it takes to pay back."]) : null,
       tryCard("Switch to a flat tariff", (u) => slider("Price at all hours", "flat", 15, 40, 0.5, (v) => `${num(v, 1)}p`, u),
-        () => { const diff = (allKwh * tryOut.flat) / 100 - allGbp; return [diff > 0 ? `Costs about ${gbp(diff, 0)} a year more` : `Saves about ${gbp(-diff, 0)} a year`, `You pay ${num((100 * allGbp) / allKwh, 1)}p per kWh on average now, car included. The house alone averages ${num((100 * (allGbp - sum(days.map((d) => d.e.ev_gbp)) * year)) / houseKwh, 1)}p.`]; },
+        () => { const diff = (allKwh * tryOut.flat) / 100 - allGbp; return [diff > 0 ? `Costs about ${gbp(diff, 0)} a year more` : `Saves about ${gbp(-diff, 0)} a year`, `You pay ${num((100 * allGbp) / allKwh, 1)}p per kWh on average now, car included. The house alone averages ${num((100 * houseGbp) / houseKwh, 1)}p.`]; },
         "Takes the same electricity at one price all day. The price is an example: put in a real offer. Standing charges are left out, so compare those separately."),
     ),
   ];
@@ -878,6 +895,7 @@ function guide() {
   return [
     intro("What the numbers mean, where they come from, and how far to trust them."),
     h("section", { class: "card" }, h("h3", {}, "Where the data comes from"), src),
+    H.backup ? h("p", { class: "prose" }, `Everything is backed up each night. The latest is from ${longDay(H.backup.latest)}, ${H.backup.copied_at ? `and copies go to ${H.backup.copied_to}, last on ${longDay(H.backup.copied_at.slice(0, 10))}` : "but it is only on the same machine, so a broken disk would lose it"}.`) : null,
     h("h2", {}, "Using the charts"),
     h("p", { class: "prose" }, "Move over a chart, or tap it, to see the numbers. Drag across it with a mouse to zoom in, or use the + and − buttons and the arrows; double-click to go back. Click a name above a chart to hide or show it."),
     h("h2", {}, "The two kinds of electricity figure"),

@@ -113,6 +113,10 @@ INSIGHTS = {
         {"unit_of_measurement": "kg", "state_class": "measurement", "icon": "mdi:molecule-co2"},
     ),
     "cleanest_hour": ("Cleanest hour for electricity", {"icon": "mdi:leaf"}),
+    "last_backup": (
+        "Last backup",
+        {"device_class": "date", "icon": "mdi:backup-restore", "entity_category": "diagnostic"},
+    ),
     "forecast_tomorrow": (
         "Forecast cost tomorrow",
         {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:crystal-ball"},

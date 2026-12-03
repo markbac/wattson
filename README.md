@@ -17,9 +17,9 @@ For every 10-second reading:
 5. **Background** is the slow-moving level of what remains: fridge compressors, heating pumps, lights Home Assistant doesn't know about.
 6. **Unidentified** is the rest.
 
-Costs use your tariff's half-hourly unit rates from the Octopus API, falling back to the time-of-day rates in `config.yaml`. Two things correct them:
+Costs use your tariff's half-hourly unit rates. Wattson reads them from the Octopus Energy integration in Home Assistant, which has tomorrow's prices too, or from the Octopus API. Without either it learns them from what Octopus bills, so the rates in `config.yaml` are only where it starts. Savings and forecasts use today's prices. Two things correct past costs:
 
-- **Smart-charging slots.** On Intelligent Octopus Go the whole house gets the cheap rate while Octopus charges the car, whatever the time. Wattson reads these slots from the [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy) in Home Assistant.
+- **Smart-charging slots.** On Intelligent Octopus Go the whole house gets the cheap rate while Octopus charges the car, whatever the time. Wattson reads these slots from the [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy) in Home Assistant. That list can be hours late, so with an Ohme charger Wattson also counts any half hour the car charges in smart mode, as it happens. Charging in max mode stays at the full rate.
 - **What Octopus billed.** The settled cost of each half hour arrives a day or two later, and today's and yesterday's costs are adjusted to match.
 
 ### Weather and daylight
@@ -158,6 +158,35 @@ The day view and category averages start when you turn the dashboard on. If you 
 ```sh
 docker compose stop
 docker compose run --rm --entrypoint python wattson -m wattson.replay /data/<folder>
+docker compose up -d
+```
+
+### Alerts
+
+Set `alerts.notify` in `config.yaml` to a Home Assistant notify service, such as your phone's, and Wattson sends a few messages:
+
+| Kind | When |
+|---|---|
+| `cheap` | Electricity turns cheap outside the usual hours, with at least half an hour left. At most one every three hours |
+| `base_load` | The always-on load has been clearly higher for most of a week |
+| `cold` | Two or more days within a week look much colder and dearer than lately, with the extra cost |
+| `weekly` | Last week's cost, once both fuels are settled, usually on Tuesday or Wednesday |
+| `price` | Your prices change, the day before if Home Assistant knows |
+| `backup` | Backups fail, or stop reaching the other machine |
+
+Nothing goes out in the quiet hours; what still matters is sent after them. List the kinds you don't want under `off`.
+
+### Backups
+
+Every night after 03:00 Wattson packs its data into `data/backups/wattson-<date>.tar.gz` and reads it back to check it. It keeps the last 14, and the first of each month for a year. The saved 10-second readings used by `wattson.replay` aren't included.
+
+These are on the same disk as the data, so copy the folder to another machine as well. If your copying script writes `data/backups/copied.json`, such as `{"at": "2026-12-03T04:30:00+00:00", "to": "the NAS"}`, Wattson warns you when copies stop for three days.
+
+To restore, stop Wattson, unpack a backup over `data`, and start it again:
+
+```sh
+docker compose stop
+tar xzf data/backups/wattson-<date>.tar.gz -C data
 docker compose up -d
 ```
 
