@@ -252,7 +252,10 @@ class Ledger:
         tmp.write_text(json.dumps(asdict(self.state), indent=1), encoding="utf-8")
         tmp.replace(self.path)
         if self._history_changed:
-            tmp = self.history_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.history), encoding="utf-8")
-            tmp.replace(self.history_path)
-            self._history_changed = False
+            self.save_history()
+
+    def save_history(self) -> None:
+        tmp = self.history_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.history), encoding="utf-8")
+        tmp.replace(self.history_path)
+        self._history_changed = False

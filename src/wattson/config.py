@@ -85,6 +85,14 @@ class House:
 
 
 @dataclass(slots=True)
+class DashboardConfig:
+    """The web dashboard. Off unless it has a port. It has no login: keep it on your home network."""
+
+    port: int | None = None
+    host: str = "0.0.0.0"  # noqa: S104 - it is there to be opened from other devices
+
+
+@dataclass(slots=True)
 class Settings:
     octopus_api_key: str
     octopus_account: str
@@ -114,6 +122,7 @@ class Settings:
     longitude: float | None = None
     heating_base_c: float = 15.5  # outdoor temperature above which the house needs no heating
     house: House = field(default_factory=House)
+    dashboard: DashboardConfig = field(default_factory=DashboardConfig)
 
     @property
     def categories(self) -> list[str]:
@@ -173,4 +182,5 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
         longitude=location.get("longitude"),
         heating_base_c=float(raw.get("heating_base_c", 15.5)),
         house=House(**(raw.get("house") or {})),
+        dashboard=DashboardConfig(**(raw.get("dashboard") or {})),
     )
