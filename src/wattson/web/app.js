@@ -2,7 +2,7 @@ import { bars, card, columns, dayStack, h, heatmap, hideTip, lines, scatter, seg
 
 // State
 
-const data = { live: null, history: null, days: [] };
+const data = { live: null, history: null, days: [], devices: null };
 const ui = { tab: "overview", range: 30, day: null };
 const tryOut = { solar: 4, sell: 15, move: 10, degrees: 1, battery: 10, flat: 25, milesPerKwh: 3.5, petrol: 140, mpg: 45 };
 
@@ -20,9 +20,14 @@ const CATS = {
   unidentified: ["Unidentified", "var(--other)", "Used, but matching none of the patterns."],
 };
 const ORDER = Object.keys(CATS);
-const catName = (c) => CATS[c]?.[0] ?? c.replaceAll("_", " ").replace(/^./, (x) => x.toUpperCase());
-const catColor = (c) => CATS[c]?.[1] ?? "var(--other)";
-const byOrder = (a, b) => (ORDER.indexOf(a) + 99) % 99 - ((ORDER.indexOf(b) + 99) % 99);
+const ownCats = () => Object.keys(data.devices?.labels ?? {}).filter((c) => !CATS[c]);
+const catName = (c) => data.devices?.labels?.[c] ?? CATS[c]?.[0] ?? c.replaceAll("_", " ").replace(/^./, (x) => x.toUpperCase());
+/** The eight plain colours belong to the built-in categories. Yours get the same colours with stripes. */
+const catColor = (c) => CATS[c]?.[1] ?? (ownCats().includes(c) ? `hatch-${(ownCats().indexOf(c) % 8) + 1}` : "var(--other)");
+const catHint = (c) => CATS[c]?.[2] ?? `Measured by ${(data.devices?.devices ?? []).filter((d) => d.category === c).map(deviceName).join(", ") || "its own sensor"}.`;
+const place = (c) => (c === "unidentified" ? 999 : ORDER.includes(c) ? ORDER.indexOf(c) : 100 + ownCats().indexOf(c));
+const byOrder = (a, b) => place(a) - place(b);
+const deviceName = (d) => d.called || d.label;
 
 const C = { house: "var(--c1)", gas: "var(--c2)", car: "var(--c3)", fourth: "var(--c4)", grey: "var(--other)" };
 const num = (v, nd = 0) => v.toLocaleString("en-GB", { minimumFractionDigits: nd, maximumFractionDigits: nd });
@@ -260,7 +265,7 @@ async function fillDay(body, day, live) {
       card({
         title: "Where the electricity went",
         says: energy.length ? `${catName(energy[0].c)} was the largest, at ${kwh(energy[0].kwh)}.` : null,
-        draw: bars({ fmt: kwh, items: energy.map((x) => ({ name: catName(x.c), value: x.kwh, color: catColor(x.c), hint: CATS[x.c]?.[2] })) }),
+        draw: bars({ fmt: kwh, items: energy.map((x) => ({ name: catName(x.c), value: x.kwh, color: catColor(x.c), hint: catHint(x.c) })) }),
         numbers: () => ({ head: ["Category", "Used", "Cost"], rows: energy.map((x) => [catName(x.c), kwh(x.kwh), gbp(cost(x.c))]) }),
         how: ["Energy per category for the day. Categories are recognised from the pattern of use, so expect some mistakes between appliances of similar power.", "The car here comes from live readings, and the figure at the top is what Octopus billed. They can differ, most of all on days rebuilt from saved readings without the charger's own data. Trust the one at the top."],
       }),
@@ -293,7 +298,7 @@ async function fillDay(body, day, live) {
 }
 
 function eventsCard(events) {
-  const list = [...events].reverse();
+  const list = [...events].sort((a, b) => b.start.localeCompare(a.start));
   return h("section", { class: "card" }, h("h3", {}, "Switch-ons Wattson noticed"),
     h("p", { class: "says" }, list.length ? `${list.length} large loads came on.` : "No large loads were noticed."),
     list.length ? table({ head: ["Time", "What", "Power", "For"], rows: list.map((e) => [clock(e.start), catName(e.category), watts(e.watts), `${num(e.minutes, e.minutes < 10 ? 1 : 0)} min`]) }) : null,
@@ -362,7 +367,7 @@ function electricity() {
         title: "Where it goes, by cost",
         says: cats.days ? `Over the last ${cats.days} full day${cats.days === 1 ? "" : "s"} recorded by Wattson.` : null,
         empty: ranked.length && cats.days ? null : "This fills in after the first full day.",
-        draw: ranked.length ? bars({ fmt: gbp, items: ranked.map((c) => ({ name: catName(c), value: cats.gbp[c], color: catColor(c), hint: CATS[c]?.[2] })) }) : null,
+        draw: ranked.length ? bars({ fmt: gbp, items: ranked.map((c) => ({ name: catName(c), value: cats.gbp[c], color: catColor(c), hint: catHint(c) })) }) : null,
         numbers: () => ({ head: ["Category", "Used", "Cost", "A year at this rate"], rows: ranked.map((c) => [catName(c), kwh(cats.kwh[c]), gbp(cats.gbp[c]), gbp((cats.gbp[c] * 365) / cats.days, 0)]) }),
         how: ["Ranked by money, not energy, because the car's cheap kWh cost far less than the oven's full-price ones.", "Always-on and background never switch off, so small cuts there add up all year. Unidentified is real use that matched no pattern."],
       }),
@@ -645,6 +650,86 @@ function forecastTab() {
   ];
 }
 
+function devicesTab() {
+  const list = data.devices?.devices ?? [];
+  if (!data.devices) return [intro("Devices that measure their own power."), h("p", { class: "empty" }, "Wattson looks for these once an hour. Check back shortly.")];
+  const groups = new Map();
+  for (const d of list) { const k = d.parent ?? d.device ?? d.entity; groups.set(k, [...(groups.get(k) ?? []), d]); }
+  const costed = list.filter((d) => d.used?.gbp_per_year != null && d.used.kwh > 0).sort((a, b) => b.used.gbp_per_year - a.used.gbp_per_year);
+  return [
+    intro("Every plug, socket and appliance in Home Assistant that measures its own power. Say what each one is and choose its category, and Wattson takes it out of the guesswork and counts it exactly."),
+    about("devices"),
+    !list.length ? h("p", { class: "empty" }, "None found. A device appears here once Home Assistant has a power sensor for it, in W or kW.") : null,
+    grid(
+      ...[...groups.values()].map(deviceCard),
+      costed.length ? card({
+        wide: true,
+        title: "What each device costs to run",
+        says: `${deviceName(costed[0])} is the dearest, at about ${gbp(costed[0].used.gbp_per_year, 0)} a year.`,
+        draw: bars({ fmt: (v) => `${gbp(v, 0)} a year`, items: costed.map((d) => ({ name: deviceName(d), value: d.used.gbp_per_year, color: d.category ? catColor(d.category) : "var(--other)" })) }),
+        numbers: () => ({ head: ["Device", "Category", "Used in 30 days", "Cost", "A year at this rate", "In its quietest hours"], rows: costed.map((d) => [deviceName(d), d.category ? catName(d.category) : "Not separated", kwh(d.used.kwh), gbp(d.used.gbp), gbp(d.used.gbp_per_year, 0), d.used.idle_w != null ? watts(d.used.idle_w) : null]) }),
+        how: "From Home Assistant's hourly record of the last 30 days, at the price you paid in each hour. A device measured for only a few days is stretched to a year, so give it a week or two to settle.",
+      }) : null,
+    ),
+    h("section", { class: "card after" }, h("h3", {}, "How this works"),
+      h("div", { class: "prose" },
+        h("p", {}, "A device with a category is measured, so Wattson subtracts it before working out the rest. That makes the other categories more accurate too: most of what you separate here comes out of Background and Always-on."),
+        h("p", {}, "Changes count from the next reading, within about five minutes. Days already recorded stay as they were. Each category you add also gets its own power, energy and cost sensors in Home Assistant."),
+        h("p", {}, "For a power strip, give each socket its own category, or the whole strip one, but not both: its total already includes the sockets. A device left as Not separated is still in your bill, just not shown on its own."))),
+  ];
+}
+
+function deviceCard(members) {
+  const first = members[0], strip = members.length > 1 || first.parent;
+  return h("section", { class: "card wide" }, h("h3", {}, first.group),
+    h("p", { class: "says" }, [first.area, first.model, strip ? `${members.filter((d) => d.parent).length || members.length} sockets` : null].filter(Boolean).join(" · ")),
+    members.map((d) => deviceRow(d, strip && !d.parent && members.some((x) => x.parent))));
+}
+
+const NEW = "+new";
+
+function deviceRow(d, whole) {
+  const status = h("p", { class: "saved", "aria-live": "polite" });
+  const name = h("input", { type: "text", maxLength: 40, value: d.called, placeholder: whole ? "The whole strip" : "For example: TV", onchange: () => save() });
+  const cats = [...data.devices.categories].map((c) => ({ ...c, text: c.label ?? catName(c.key) })).sort((a, b) => a.text.localeCompare(b.text));
+  const pick = h("select", { onchange: () => { adding.hidden = pick.value !== NEW; if (pick.value === NEW) fresh.focus(); else save(); } },
+    h("option", { value: "" }, "Not separated"), cats.map((c) => h("option", { value: c.key }, c.text)), h("option", { value: NEW }, "New category…"));
+  pick.value = d.category ?? "";
+  const fresh = h("input", { type: "text", maxLength: 40, onkeydown: (e) => { if (e.key === "Enter") add(); } });
+  const add = () => { if (fresh.value.trim()) save(fresh.value.trim()); else fresh.focus(); };
+  const adding = h("div", { class: "new", hidden: true }, h("label", {}, "Name of the new category", fresh), h("button", { type: "button", class: "add", onclick: add }, "Add"));
+
+  async function save(created) {
+    status.className = "saved";
+    status.textContent = "Saving…";
+    const body = { entity: d.entity, name: name.value, ...(created ? { new_category: created } : { category: pick.value === NEW ? d.category : pick.value || null }) };
+    try {
+      const r = await fetch("api/device", { method: "POST", headers: { "Content-Type": "application/json", "X-Wattson": "1" }, body: JSON.stringify(body) });
+      const answer = await r.json();
+      if (!r.ok) throw new Error(answer.error);
+      data.devices = answer;
+      Object.assign(d, answer.devices.find((x) => x.entity === d.entity));
+      ui.saved = d.entity;
+      render();
+    } catch (e) {
+      status.classList.add("bad");
+      status.textContent = e instanceof TypeError || e instanceof SyntaxError ? "Couldn't reach Wattson, so nothing was saved." : e.message;
+      pick.value = d.category ?? "";
+      adding.hidden = true;
+    }
+  }
+  if (ui.saved === d.entity) {
+    ui.saved = null;
+    status.textContent = d.category ? `Saved. It counts as ${catName(d.category)} from the next reading.` : "Saved. It isn't shown on its own.";
+    setTimeout(() => pick.focus({ preventScroll: true }));
+  }
+  const now = d.watts == null ? "Offline" : `${watts(d.watts)} now`;
+  const used = d.used ? `${kwh(d.used.kwh)} and ${gbp(d.used.gbp)} in ${d.used.days >= 29 ? "30 days" : d.used.days >= 1 ? `${num(d.used.days)} day${Math.round(d.used.days) === 1 ? "" : "s"}` : "under a day"}` : "No history yet";
+  return h("div", { class: "device" },
+    h("div", { class: "what" }, h("b", {}, whole ? `${d.label}: the whole strip` : d.label), h("p", {}, `${now}. ${used}.${d.from_config ? " Set in config.yaml." : ""}`)),
+    h("label", {}, whole ? "What it's for" : "What it is", name), h("label", {}, "Category", pick), adding, status);
+}
+
 const SOURCES = { learned: "Learned from the meter", set: "Set by you", assumed: "Assumed" };
 
 function appliancesTab() {
@@ -798,7 +883,7 @@ function guide() {
     h("h2", {}, "The two kinds of electricity figure"),
     h("p", { class: "prose" }, "Live figures come from the Home Mini and are split into categories by Wattson. Settled figures come from Octopus a day or two later and are what you are billed for. The overview's live numbers and the day view use the first. The charts of bills, gas, the car and savings use the second. They can differ by a few per cent."),
     h("h2", {}, "Categories"),
-    dl(ORDER.map((c) => [CATS[c][0], CATS[c][2]])),
+    dl([...ORDER, ...ownCats()].map((c) => [catName(c), catHint(c)])),
     h("h2", {}, "Words used here"),
     dl([
       ["W and kW", "Power: how fast electricity is being used right now. 1 kW is 1,000 W."],
@@ -816,7 +901,7 @@ function guide() {
       ["Forecasts assume you carry on as you are", "They know your habits and the weather, not your plans. The Forecast tab shows how far out they have been."],
       ["Gas forecasts treat each day alone", "A mild day after a cold spell looks high, because the house is still warming up."],
       ["Appliance sensors can report late", "Some send their energy in one jump, so a use can land in the wrong hour."],
-      ["Nothing here can change anything", "The page only shows data. It has no login, so anyone on your home network can open it."],
+      ["Anyone at home can open this page", "It has no login. The one thing it can change is which category a device is in, on the Devices tab."],
     ]),
   ];
 }
@@ -828,6 +913,7 @@ const TABS = {
   day: { name: "Day by day", show: dayTab },
   electricity: { name: "Electricity", show: electricity },
   appliances: { name: "Appliances and lights", show: appliancesTab },
+  devices: { name: "Devices", show: devicesTab },
   gas: { name: "Gas and heating", show: gas },
   car: { name: "Car", show: car },
   bill: { name: "Bill", show: billTab },
@@ -888,10 +974,10 @@ const busy = () => document.activeElement?.matches("input, select, svg") || view
 
 async function refresh() {
   try {
-    const [live, history, days] = await Promise.all(["live", "history", "days"].map(get));
+    const [live, history, days, devices] = await Promise.all(["live", "history", "days", "devices"].map(get));
     const changed = live?.generated !== data.live?.generated || history?.generated !== data.history?.generated;
     const first = !data.history;
-    Object.assign(data, { live, history, days: days?.days ?? [] });
+    Object.assign(data, { live, history, days: days?.days ?? [], devices });
     fresh.textContent = live ? `Updated ${clock(live.generated)}${history?.filling ? ". Still fetching older readings" : ""}` : "Waiting for the first readings…";
     if (!history) view.replaceChildren(intro("Wattson is starting up. This page fills in within a few minutes."));
     else if (first || (changed && !busy() && ["overview", "day"].includes(ui.tab))) render();

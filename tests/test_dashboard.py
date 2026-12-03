@@ -202,7 +202,8 @@ def test_nothing_else_is_served(site):
     _, c = site
     for path in ("/api/day/../../state.json", "/state.json", "/web.py", "/api/day/%2e%2e%2fstate.json"):
         assert c.get(path).status_code == 404
-    assert c.post("/").status_code == 501
+    assert c.post("/").status_code == 404
+    assert c.put("/").status_code == 501
 
 
 def test_page_has_no_inline_code_or_outside_links():

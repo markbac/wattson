@@ -19,6 +19,7 @@ from .house import (
     expected_gas,
     gas_model,
     hourly,
+    unit_price,
 )
 from .ledger import Day
 from .meter import MeterDay
@@ -528,6 +529,19 @@ def findings(ins: Insights, extra: dict) -> list[dict]:
         if guess:
             text += f" {guess} of the {len(lit)} lights still have an assumed wattage, so this is a rough figure."
         add("appliances", "info", f"Your smart lights cost about {_gbp(year)} a year", text)
+    for d in extra.get("devices") or []:
+        used = d.get("used") or {}
+        idle = used.get("idle_w") or 0
+        cost = round(idle / 1000 * 8766 * (extra.get("average_p") or 30) / 100)
+        if cost >= 25 and used.get("days", 0) >= 3:
+            add(
+                "devices",
+                "save",
+                f"{d['called'] or d['label']} costs about {_gbp(cost)} a year before it does anything",
+                f"It draws {idle} W even in its quietest hours. If it doesn't need to be on all the time, that is the "
+                "most you could save by switching it off.",
+                cost,
+            )
     for x in extra.get("appliances") or []:
         v, a = get(appliance_key(x["name"]))
         if a.get("runs_30d"):
@@ -627,6 +641,8 @@ def history(
         "outlook": outlook or {},
         "lights": lights(ledger_days, known_lights or {}, h.rates.fallback.peak_p),
         "appliances": appliances(h),
+        "devices": h.devices.view()["devices"] if h.devices else [],
+        "average_p": unit_price(elec, 30),
     }
     t = h.rates.fallback
     return {

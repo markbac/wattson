@@ -8,6 +8,7 @@ poll_minutes: 5
 
 # Home Assistant power sensors whose readings go straight to a category.
 # Readings are subtracted before pattern detection, which makes detection more accurate.
+# With the dashboard on, it is easier to set these on its Devices tab.
 known_loads: []
 #  - entity_id: sensor.ev_charger_power
 #    category: ev
@@ -65,6 +66,8 @@ switched_loads:
 # The web dashboard. It only runs if you give it a port. It has no login, so keep it on your home network.
 # dashboard:
 #   port: 8094
+#   names: [wattson.example.home]   # if you open it by a name: needed to save device categories
+#   editable: false                 # don't let the page change categories
 
 # Used when the Octopus rates API has nothing for your tariff. Pence per kWh.
 tariff:

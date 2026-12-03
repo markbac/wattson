@@ -107,6 +107,8 @@ class DashboardConfig:
 
     port: int | None = None
     host: str = "0.0.0.0"  # noqa: S104 - it is there to be opened from other devices
+    editable: bool = True  # lets the page set device categories; nothing else can be changed there
+    names: list[str] = field(default_factory=list)  # addresses it is opened by, besides an IP or a .local name
 
 
 @dataclass(slots=True)
@@ -140,6 +142,7 @@ class Settings:
     heating_base_c: float = 15.5  # outdoor temperature above which the house needs no heating
     house: House = field(default_factory=House)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
+    category_labels: dict[str, str] = field(default_factory=dict)  # of categories made on the dashboard
 
     @property
     def categories(self) -> list[str]:
