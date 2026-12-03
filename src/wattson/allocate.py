@@ -33,6 +33,16 @@ class StepSeries:
         return self._v[i] if i >= 0 else 0.0
 
 
+class SumSeries:
+    """Several series read as one."""
+
+    def __init__(self, *parts):
+        self._parts = parts
+
+    def at(self, t: datetime) -> float:
+        return sum(p.at(t) for p in self._parts)
+
+
 def residual_samples(samples: Sequence[Sample], known: dict[str, StepSeries]) -> list[Sample]:
     """Whole-house watts minus every known load."""
     out = []

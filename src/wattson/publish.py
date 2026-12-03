@@ -21,6 +21,50 @@ LABELS = {
     "late_night": "Late-night load",
     "unidentified": "Unidentified",
     "ev": "Car charging",
+    "lighting": "Lighting",
+}
+
+# Insight sensors: key -> name and Home Assistant discovery settings.
+# Averages in GBP have no device class: Home Assistant's "monetary" only allows running totals.
+INSIGHTS = {
+    "outdoor_temperature": (
+        "Outdoor temperature",
+        {"device_class": "temperature", "unit_of_measurement": "°C", "state_class": "measurement"},
+    ),
+    "heating_degree_days_today": (
+        "Heating degree days today",
+        {"unit_of_measurement": "°C·d", "state_class": "measurement", "icon": "mdi:thermometer-chevron-down"},
+    ),
+    "daylight_hours_today": (
+        "Daylight today",
+        {"device_class": "duration", "unit_of_measurement": "h", "icon": "mdi:weather-sunset"},
+    ),
+    "dark_energy_today": (
+        "Energy used in darkness today",
+        {"device_class": "energy", "unit_of_measurement": "kWh", "state_class": "total_increasing"},
+    ),
+    "lights_on": ("Lights on", {"state_class": "measurement", "icon": "mdi:lightbulb-group"}),
+    "evening_lights_on": ("Evening lights on", {"device_class": "timestamp", "icon": "mdi:lightbulb-on"}),
+    "weather_sensitivity": (
+        "Extra energy per degree colder",
+        {"unit_of_measurement": "kWh/°C", "state_class": "measurement", "icon": "mdi:home-thermometer"},
+    ),
+    "yesterday_vs_weather": (
+        "Yesterday against the weather",
+        {"unit_of_measurement": "%", "state_class": "measurement", "icon": "mdi:scale-balance"},
+    ),
+    "energy_today_vs_typical": (
+        "Today against a typical day",
+        {"unit_of_measurement": "%", "state_class": "measurement", "icon": "mdi:chart-bell-curve"},
+    ),
+    "average_daily_cost": (
+        "Average daily cost (30 days)",
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:cash"},
+    ),
+    "always_on_annual_cost": (
+        "Always-on cost per year",
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:cash"},
+    ),
 }
 
 
@@ -156,6 +200,14 @@ class Publisher:
             json_attributes_topic=self._t("events", "attributes"),
             icon="mdi:format-list-bulleted",
         )
+        for key, (name, extra) in INSIGHTS.items():
+            self._sensor(
+                key,
+                name,
+                self._t("insights", key, "state"),
+                json_attributes_topic=self._t("insights", key, "attributes"),
+                **extra,
+            )
 
     def publish(self, day: Day, power_now: dict[str, float], floor_w: float, lag_min: float, standing_p: float) -> None:
         pub = self.client.publish
@@ -170,3 +222,10 @@ class Publisher:
         pub(self._t("data_lag"), round(lag_min, 1), retain=True)
         pub(self._t("events", "state"), len(day.events), retain=True)
         pub(self._t("events", "attributes"), json.dumps({"events": day.events[-20:]}), retain=True)
+
+    def publish_insights(self, insights: dict[str, tuple[float | str | None, dict]]) -> None:
+        for key, (state, attrs) in insights.items():
+            if key not in INSIGHTS:
+                continue
+            self.client.publish(self._t("insights", key, "state"), "None" if state is None else state, retain=True)
+            self.client.publish(self._t("insights", key, "attributes"), json.dumps(attrs), retain=True)

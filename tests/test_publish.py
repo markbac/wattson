@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 from wattson import heartbeat
@@ -36,3 +37,11 @@ def test_every_connection_announces_status_and_sensors():
 
 def test_heartbeat_is_down_without_mqtt():
     assert heartbeat.status(0.1, 30, False) == (False, "Not connected to MQTT")
+
+
+def test_monetary_sensors_are_running_totals():
+    # Home Assistant rejects device class "monetary" with any other state class.
+    pub, sent = publisher()
+    pub._discovery()
+    configs = [json.loads(p) for t, p in sent if t.endswith("/config")]
+    assert {c.get("state_class") for c in configs if c.get("device_class") == "monetary"} == {"total"}

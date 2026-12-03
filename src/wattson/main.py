@@ -8,14 +8,16 @@ import time
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import config, heartbeat
-from .allocate import run
+from . import analytics, config, heartbeat, switches
+from .allocate import StepSeries, SumSeries, run
+from .ambient import Ambient
 from .homeassistant import HomeAssistant
 from .ledger import Ledger
 from .models import Sample
 from .octopus import Octopus
 from .publish import Publisher
 from .tariff import Rates, fetch_rates
+from .tempest import Reading, Tempest, TempestListener, Weather
 
 log = logging.getLogger("wattson")
 
@@ -39,11 +41,49 @@ class Buffer:
         return max(self.samples) if self.samples else None
 
 
+class WeatherBuffer:
+    def __init__(self) -> None:
+        self.readings: dict[datetime, Reading] = {}
+
+    def extend(self, new: list[Reading], now: datetime) -> Weather:
+        for r in new:
+            self.readings[r.at] = r
+        cutoff = now - BUFFER - timedelta(hours=1)
+        self.readings = {t: r for t, r in self.readings.items() if t >= cutoff}
+        return Weather(list(self.readings.values()))
+
+    @property
+    def end(self) -> datetime | None:
+        return max(self.readings) if self.readings else None
+
+
+def update_weather(
+    tempest: Tempest | TempestListener, wbuf: WeatherBuffer, amb: Ambient, since: datetime, now: datetime
+) -> None:
+    fetch_from = (wbuf.end - OVERLAP) if wbuf.end else since
+    try:
+        new = tempest.readings(fetch_from, now)
+    except Exception as e:  # noqa: BLE001 - weather is optional; carry on with what we have
+        log.warning("Could not fetch Tempest readings: %s", type(e).__name__)
+        new = []
+    amb.weather = wbuf.extend(new, now)
+
+
 def cycle(
-    s, octo: Octopus, ha: HomeAssistant, ledger: Ledger, pub: Publisher, rates: Rates, buf: Buffer
+    s,
+    octo: Octopus,
+    ha: HomeAssistant,
+    ledger: Ledger,
+    pub: Publisher,
+    rates: Rates,
+    buf: Buffer,
+    amb: Ambient | None = None,
+    tempest: Tempest | TempestListener | None = None,
+    wbuf: WeatherBuffer | None = None,
 ) -> float | None:
     """Run one poll. Returns the age of the newest meter reading in minutes, or None if there are none."""
     tz = ZoneInfo(s.timezone)
+    amb = amb or Ambient(tz, heating_base_c=s.heating_base_c)
     now = datetime.now(UTC)
     fetch_from = (buf.end - OVERLAP) if buf.end else (now - BUFFER)
     samples = buf.extend(octo.telemetry(fetch_from, now), now)
@@ -52,15 +92,35 @@ def cycle(
         return None
     start = samples[0].at
     lag = (now - samples[-1].at).total_seconds() / 60
+    settle = samples[-1].at - timedelta(minutes=s.settle_minutes)
+    prev = ledger.last_ts
+    if tempest is not None and wbuf is not None:
+        update_weather(tempest, wbuf, amb, start - timedelta(hours=1), now)
 
     known = ha.known_series(s.known_loads, start - timedelta(hours=1), now)
+
+    # Lights and other switched loads: learn each one's wattage from new switchings, then take it out.
+    rules = ha.switched_entities(s.switched_loads)
+    history = ha.on_off_history(sorted(rules), start - timedelta(hours=1), now)
+    ledger.state.light_steps = switches.remember(
+        ledger.state.light_steps, switches.steps(samples, history, prev, settle)
+    )
+    fixed = {eid: rule.watts for eid, rule in rules.items() if rule.watts is not None}
+    watts = {**switches.estimate_all(ledger.state.light_steps, fixed), **fixed}
+    watts = {eid: w for eid, w in watts.items() if eid in rules and w}
+    on = {eid: switches.intervals(ch, now) for eid, ch in history.items()}
+    category = {eid: rule.category for eid, rule in rules.items()}
+    for cat, pts in switches.category_series(on, watts, category).items():
+        known[cat] = SumSeries(known[cat], StepSeries(pts)) if cat in known else StepSeries(pts)
+
     allocations, events, floor = run(samples, known, s.always_on_w or ledger.state.floor_w, s.rules, tz)
 
     # Only finalise samples old enough to have context on both sides.
-    settle = samples[-1].at - timedelta(minutes=s.settle_minutes)
     final = [a for a in allocations if a.at <= settle]
     final_events = [e for e in events if e.end <= settle]
-    added = ledger.add(final, final_events, rates)
+    added = ledger.add(final, final_events, rates, amb)
+    if ledger.last_ts is not None:
+        ledger.add_switches(on, watts, category, prev or start, ledger.last_ts, amb)
     if s.always_on_w is None:
         # Let the learned floor move slowly so one odd window can't swing it.
         prev = ledger.state.floor_w
@@ -71,9 +131,61 @@ def cycle(
     day = ledger.state.today
     if day is not None:
         pub.publish(day, power_now, ledger.state.floor_w or floor, lag, s.tariff.standing_p_per_day)
+        insights = analytics.insights(
+            ledger.completed_days(),
+            day,
+            ledger.last_ts or settle,
+            tz,
+            s.tariff.standing_p_per_day,
+            ledger.state.floor_w or floor,
+        )
+        insights.update(live_insights(day, amb, history, watts, ledger.state.light_steps))
+        pub.publish_insights(insights)
     ledger.save()
     log.info("Added %d readings up to %s; %d events in window", added, settle.isoformat(), len(events))
     return lag
+
+
+def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: list[dict]) -> dict:
+    """Sensors that describe the present: outdoor temperature and which lights are on."""
+    latest = amb.weather.latest if amb.weather else None
+    seen = switches.seen(steps)
+    temp = latest.temp_c if latest else None
+    lights = {
+        eid: {
+            "on": bool(ch and max(ch, key=lambda c: c[0])[1]),
+            "watts": round(watts[eid]) if eid in watts else None,
+            "switchings_seen": seen[eid],
+            **day.switches.get(eid, {}),
+        }
+        for eid, ch in sorted(history.items())
+    }
+    return {
+        "outdoor_temperature": (
+            None if temp is None else round(temp, 1),
+            {
+                "min_today": day.temp_min,
+                "max_today": day.temp_max,
+                "mean_today": None if day.temp_mean is None else round(day.temp_mean, 1),
+                "outdoor_lux": None if latest is None or latest.lux is None else round(latest.lux),
+            },
+        ),
+        "lights_on": (sum(1 for x in lights.values() if x["on"]), {"lights": lights}),
+    }
+
+
+def locate(s, tempest: Tempest | TempestListener | None, ha: HomeAssistant) -> tuple[float | None, float | None]:
+    """Where the house is: from config, else the Tempest station, else Home Assistant."""
+    if s.latitude is not None and s.longitude is not None:
+        return s.latitude, s.longitude
+    if tempest is not None and tempest.latitude is not None:
+        return tempest.latitude, tempest.longitude
+    try:
+        cfg = ha.config()
+        return cfg.get("latitude"), cfg.get("longitude")
+    except Exception:  # noqa: BLE001 - daylight figures are optional
+        log.warning("No location: daylight figures are off. Set location in config.yaml.")
+        return None, None
 
 
 def main() -> None:
@@ -91,6 +203,20 @@ def main() -> None:
             log.exception("Could not fetch tariff rates")
     rates = Rates(s.tariff, tz, periods)
     ha = HomeAssistant(s.ha_url, s.ha_token)
+    tempest = None
+    if s.tempest_local:
+        tempest = TempestListener()
+        tempest.start()
+    elif s.tempest_token:
+        tempest = Tempest(s.tempest_token, s.tempest_stations)
+        try:
+            tempest.discover()
+        except Exception:  # noqa: BLE001 - weather is optional
+            log.exception("Could not find Tempest stations; carrying on without weather")
+            tempest = None
+    lat, lon = locate(s, tempest, ha)
+    amb = Ambient(tz, lat, lon, heating_base_c=s.heating_base_c)
+    wbuf = WeatherBuffer()
     ledger = Ledger(s.state_dir / "state.json", tz)
     pub = Publisher(s)
     pub.connect()
@@ -111,7 +237,7 @@ def main() -> None:
             if datetime.now(UTC).date() != rates_day and octo.tariff_code:
                 rates.update(fetch_rates(octo.http, octo.tariff_code, datetime.now(UTC) - timedelta(days=2)))
                 rates_day = datetime.now(UTC).date()
-            lag = cycle(s, octo, ha, ledger, pub, rates, buf)
+            lag = cycle(s, octo, ha, ledger, pub, rates, buf, amb, tempest, wbuf)
             ok, msg = heartbeat.status(lag, s.max_lag_minutes, pub.connected)
             heartbeat.beat(octo.http, s.heartbeat_url, ok, msg, lag)
         except Exception as e:  # noqa: BLE001 - keep the service alive; next poll retries
@@ -121,6 +247,8 @@ def main() -> None:
             if stop:
                 break
             time.sleep(1)
+    if isinstance(tempest, TempestListener):
+        tempest.close()
     pub.close()
 
 

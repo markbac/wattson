@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from fnmatch import fnmatch
 from pathlib import Path
 
 import yaml
@@ -19,6 +20,21 @@ class KnownLoad:
     entity_id: str
     category: str
     unit: str = "W"  # "W" or "kW"
+
+
+@dataclass(slots=True)
+class SwitchedLoad:
+    """Home Assistant entities (matched by a pattern such as ``light.*``) whose on/off state is followed.
+    Their wattage is learned from the meter unless ``watts`` fixes it."""
+
+    match: str
+    category: str = "lighting"
+    watts: float | None = None
+    # Light strips list each segment as a light of its own, on top of the whole strip.
+    exclude: list[str] = field(default_factory=lambda: ["*_segment_*"])
+
+    def matches(self, entity_id: str) -> bool:
+        return fnmatch(entity_id, self.match) and not any(fnmatch(entity_id, x) for x in self.exclude)
 
 
 @dataclass(slots=True)
@@ -72,11 +88,18 @@ class Settings:
     discovery_prefix: str = "homeassistant"
     heartbeat_url: str | None = None  # e.g. an Uptime Kuma push URL; contains a token, so set it in .env
     max_lag_minutes: float = 30
+    switched_loads: list[SwitchedLoad] = field(default_factory=lambda: [SwitchedLoad("light.*")])
+    tempest_token: str | None = None
+    tempest_local: bool = False  # listen for Tempest broadcasts on the local network instead of the API
+    tempest_stations: list[int] = field(default_factory=list)  # empty = every station on the account
+    latitude: float | None = None  # None = from the Tempest station, else from Home Assistant
+    longitude: float | None = None
+    heating_base_c: float = 15.5  # outdoor temperature above which the house needs no heating
 
     @property
     def categories(self) -> list[str]:
-        extra = [k.category for k in self.known_loads if k.category not in BASE_CATEGORIES]
-        return BASE_CATEGORIES + sorted(set(extra))
+        extra = [k.category for k in self.known_loads] + [k.category for k in self.switched_loads]
+        return BASE_CATEGORIES + sorted(set(extra) - set(BASE_CATEGORIES))
 
 
 def _env(name: str, default: str | None = None, required: bool = True) -> str | None:
@@ -95,6 +118,12 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
     rules = Rules(**{k: tuple(v) if isinstance(v, list) else v for k, v in (raw.get("rules") or {}).items()})
     tariff = Tariff(**(raw.get("tariff") or {}))
     known = [KnownLoad(**k) for k in (raw.get("known_loads") or [])]
+    switched = (
+        [SwitchedLoad(**k) for k in raw["switched_loads"] or []]
+        if "switched_loads" in raw
+        else [SwitchedLoad("light.*")]
+    )
+    location = raw.get("location") or {}
 
     return Settings(
         octopus_api_key=_env("OCTOPUS_API_KEY"),
@@ -117,4 +146,11 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
         discovery_prefix=raw.get("discovery_prefix", "homeassistant"),
         heartbeat_url=_env("WATTSON_HEARTBEAT_URL", required=False) or None,
         max_lag_minutes=float(raw.get("max_lag_minutes", 30)),
+        switched_loads=switched,
+        tempest_token=_env("TEMPEST_TOKEN", required=False) or None,
+        tempest_local=bool(raw.get("tempest_local", False)),
+        tempest_stations=[int(x) for x in raw.get("tempest_stations") or []],
+        latitude=location.get("latitude"),
+        longitude=location.get("longitude"),
+        heating_base_c=float(raw.get("heating_base_c", 15.5)),
     )

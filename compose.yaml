@@ -4,6 +4,8 @@ services:
     image: wattson:local
     container_name: wattson
     restart: unless-stopped
+    # Host networking lets Wattson hear Tempest broadcasts (tempest_local); a bridge network blocks them.
+    network_mode: host
     env_file: .env
     volumes:
       - ./config.yaml:/config/config.yaml:ro

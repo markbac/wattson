@@ -17,6 +17,31 @@ known_loads: []
 #  - entity_id: sensor.rack_ups_power
 #    category: homelab
 
+# Home Assistant entities followed on and off. Each one's wattage is learned from the meter
+# (it needs a few switchings on its own) unless you set watts. Groups are skipped,
+# and so are the separate segments of light strips (exclude, default ["*_segment_*"]).
+# Defaults to every light; set to [] to turn off.
+switched_loads:
+  - match: "light.*"
+    category: lighting
+#  - match: switch.garden_lights
+#    category: lighting
+#    watts: 45
+
+# Tempest weather: listen for the hub's broadcasts on the local network (UDP 50222; needs no token,
+# and every station heard is averaged), or set TEMPEST_TOKEN in .env to use the Tempest API instead.
+# tempest_local: true
+# With the API: stations to read. Leave out to use every station on the account.
+# tempest_stations: [12345]
+
+# Used for sunrise, sunset and darkness. Leave out to use the Tempest station's (API only), else Home Assistant's.
+# location:
+#   latitude: 51.5074
+#   longitude: -0.1278
+
+# Outdoor temperature (°C) above which the house needs no heating, for heating degree days.
+# heating_base_c: 15.5
+
 # Used when the Octopus rates API has nothing for your tariff. Pence per kWh.
 tariff:
   peak_p: 35.85
