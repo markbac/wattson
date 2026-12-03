@@ -89,7 +89,7 @@ Once an hour Wattson combines Octopus's settled half-hourly gas and electricity 
 | `warm_up_time` | hours to gain 1 °C with the boiler working hard | rooms | per room |
 | `full_price_cost` | GBP in 30 days, car left out | | kWh, share, busiest hours, saving from moving 10%, kWh by category |
 | `last_car_charge` | GBP | a tariff that bills the car separately | kWh, pence per kWh, 7- and 30-day cost |
-| `last_use_<appliance>` | GBP | appliances | as for the car, and the saving from running it overnight |
+| `last_use_<appliance>` | GBP | appliances | the last run and the last 30 days; with a `state` sensor, each run's litres and the most it can have used by the meter |
 | `base_load_change` | W, last 7 days against the 4 weeks before | | level, usual level, cost per year |
 | `carbon_footprint` | kg CO₂ a day, 30-day average | carbon intensity | electricity, car and gas |
 | `cleanest_hour` | hour of the day | carbon intensity | cleanest and dirtiest hours, g/kWh for each hour |
@@ -97,6 +97,21 @@ Once an hour Wattson combines Octopus's settled half-hourly gas and electricity 
 `binary_sensor.wattson_base_load_rising` turns on when the base load has been clearly higher on at least five of the last seven days: something has been left on, or is failing.
 
 Add the `energy_today` sensors to Home Assistant's Energy dashboard as individual devices to see the breakdown there.
+
+### Forecasts
+
+| `sensor.wattson_…` | State | Attributes |
+|---|---|---|
+| `forecast_tomorrow` | GBP | temperature, house, gas and car kWh, likely range |
+| `forecast_7_days` | GBP | gas and electricity kWh, coldest day, each day |
+| `forecast_year` | GBP for the next 12 whole months at today's prices | a mild year and a cold one |
+| `price_now` | p/kWh | until or from when it is cheap, planned car charging |
+
+`binary_sensor.wattson_cheap_now` is on whenever the house pays the cheap rate, smart-charging slots included. Use it to start a dishwasher or washing machine.
+
+Gas follows the weather as your own past use does. House electricity follows the cold, the length of the evenings and weekends. The car is its recent average. Wattson tests itself by predicting each past month from only what came before, and the dashboard shows how far out it was.
+
+Without a weather service, forecasts reach as far as Home Assistant's, about a week. With `house.weather_service: open-meteo` they cover two weeks, and a year ahead in the weather of the last 15 years. It also finds what wind and sunshine do to your heating, allows for the weather when comparing with last winter, and works out what solar panels would save. [Open-Meteo](https://open-meteo.com) is free for personal use and needs no key, but it has to be told roughly where you live: the position is rounded to a tenth of a degree, about 10 km. It is off unless you turn it on.
 
 ### Dashboard
 
@@ -114,14 +129,16 @@ Open `http://<your server>:8094`. With `network_mode: host` (the default in `com
 | Overview | The projected bill, what is on now, and the findings worth acting on, put into words |
 | Day by day | Any day in five-minute steps by category, with the price paid and the large loads noticed |
 | Electricity | Use and price by day, a heatmap of when, cost by category, weekday against weekend, always-on load |
+| Appliances and lights | What each smart light costs, and each run of appliances that report to Home Assistant |
 | Gas and heating | Gas against the weather, when the boiler runs, and how each room holds its heat |
 | Car | What charging costs and when, and the cost per mile against petrol |
 | Bill | How this bill is adding up, and each month for a year or more |
-| Savings | Try out moving use overnight, a lower thermostat, a home battery or a flat tariff on your own half hours |
+| Forecast | The next two weeks and twelve months, and how good past forecasts would have been |
+| Savings | Try out moving use overnight, a lower thermostat, a home battery, solar panels or a flat tariff on your own use |
 | Carbon | CO₂ by fuel, and the cleanest hours |
 | Guide | Where the data comes from, what the words mean, and what to be careful with |
 
-Every chart says how to read it and has its numbers as a table. The page is read-only and loads nothing from the internet, but it has **no login**: anyone who can reach the port can see your energy use, which shows when you are home. Don't expose it to the internet.
+Every chart says how to read it and has its numbers as a table. Drag across one to zoom in, and click a name above it to hide that line. The page is read-only and loads nothing from the internet, but it has **no login**: anyone who can reach the port can see your energy use, which shows when you are home. Don't expose it to the internet.
 
 To show it inside Home Assistant, add a **Webpage** dashboard with that address. If you open Home Assistant over HTTPS, the page needs HTTPS too, so put it behind your reverse proxy.
 

@@ -99,7 +99,7 @@ def steps(
         before = _median_between(samples, times, first - SIDE[1], first - SIDE[0])
         after = _median_between(samples, times, last + SIDE[0], last + SIDE[1])
         if net and before is not None and after is not None:
-            out.append({"c": net, "w": round(after - before, 1)})
+            out.append({"c": net, "w": round(after - before, 1), "t": first.isoformat()})
     return out
 
 

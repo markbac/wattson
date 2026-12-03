@@ -113,9 +113,28 @@ INSIGHTS = {
         {"unit_of_measurement": "kg", "state_class": "measurement", "icon": "mdi:molecule-co2"},
     ),
     "cleanest_hour": ("Cleanest hour for electricity", {"icon": "mdi:leaf"}),
+    "forecast_tomorrow": (
+        "Forecast cost tomorrow",
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:crystal-ball"},
+    ),
+    "forecast_7_days": (
+        "Forecast cost next 7 days",
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:crystal-ball"},
+    ),
+    "forecast_year": (
+        "Forecast cost next 12 months",
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:crystal-ball"},
+    ),
+    "price_now": (
+        "Electricity price now",
+        {"unit_of_measurement": "p/kWh", "state_class": "measurement", "icon": "mdi:cash-clock"},
+    ),
 }
 
-BINARY_INSIGHTS = {"base_load_rising": ("Base load rising", {"device_class": "problem"})}
+BINARY_INSIGHTS = {
+    "base_load_rising": ("Base load rising", {"device_class": "problem"}),
+    "cheap_now": ("Cheap electricity now", {"icon": "mdi:cash-check"}),
+}
 
 
 def label(category: str) -> str:

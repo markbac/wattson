@@ -8,7 +8,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import analytics, config, heartbeat, switches, views
+from . import analytics, config, heartbeat, outlook, switches, views
 from .allocate import StepSeries, SumSeries, run
 from .ambient import Ambient
 from .hastats import HAStats
@@ -104,8 +104,9 @@ def cycle(
     if tempest is not None and wbuf is not None:
         update_weather(tempest, wbuf, amb, start - timedelta(hours=1), now)
 
+    planned: list[tuple[datetime, datetime]] = []
     if s.house.dispatching:
-        rates.set_dispatches(ha.dispatches(s.house.dispatching, now))
+        rates.set_dispatches(ha.dispatches(s.house.dispatching, now, planned))
 
     known = ha.known_series(s.known_loads, start - timedelta(hours=1), now)
 
@@ -118,6 +119,15 @@ def cycle(
     fixed = {eid: rule.watts for eid, rule in rules.items() if rule.watts is not None}
     watts = {**switches.estimate_all(ledger.state.light_steps, fixed), **fixed}
     watts = {eid: w for eid, w in watts.items() if eid in rules and w}
+    ledger.state.lights = {
+        eid: {
+            "name": getattr(ha, "names", {}).get(eid, eid),
+            "watts": round(watts.get(eid, rule.assumed_watts), 1),
+            "source": "set" if eid in fixed else "learned" if eid in watts else "assumed",
+        }
+        for eid, rule in rules.items()
+        if rule.category == "lighting"
+    }
     on = {eid: switches.intervals(ch, now) for eid, ch in history.items()}
     category = {eid: rule.category for eid, rule in rules.items()}
     for cat, pts in switches.category_series(on, watts, category).items():
@@ -158,6 +168,7 @@ def cycle(
             ledger.state.floor_w or floor,
         )
         insights.update(live_insights(day, amb, history, watts, ledger.state.light_steps))
+        insights.update(outlook.price_now(rates, planned, now))
         pub.publish_insights(insights)
         if web is not None:
             as_of = allocations[-1].at if allocations else settle
@@ -175,9 +186,11 @@ def house_cycle(
     house.refresh(octo, now)
     days = ledger.completed_days() + ([ledger.state.today] if ledger.state.today else [])
     insights = house.insights(days, now)
+    ahead, picture = outlook.build(house, now)
+    insights |= ahead
     pub.publish_insights(insights)
     if web is not None:
-        web.put("history", views.history(house, insights, ledger.completed_days(), now))
+        web.put("history", views.history(house, insights, days, now, picture, ledger.state.lights))
 
 
 def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: list[dict]) -> dict:
@@ -252,7 +265,6 @@ def main() -> None:
     amb = Ambient(tz, lat, lon, heating_base_c=s.heating_base_c)
     wbuf = WeatherBuffer()
     ledger = Ledger(s.state_dir / "state.json", tz)
-    house = HouseInsights(s, MeterStore(s.state_dir / "meter.json", tz), HAStats(s.ha_url, s.ha_token), rates, lat, lon)
     house_due = 0.0
     timeline = web = None
     if s.dashboard.port:
@@ -260,6 +272,8 @@ def main() -> None:
         timeline.prune()
         web = Dashboard(s.dashboard.host, s.dashboard.port, timeline)
         web.start()
+    meter, stats = MeterStore(s.state_dir / "meter.json", tz), HAStats(s.ha_url, s.ha_token)
+    house = HouseInsights(s, meter, stats, rates, lat, lon, ha, timeline)
     pub = Publisher(s)
     pub.connect()
 

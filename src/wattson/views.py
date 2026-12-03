@@ -9,10 +9,12 @@ from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from statistics import mean, median
 
+from .appliances import monthly
 from .house import (
     GAS_G_PER_KWH,
     HouseInsights,
     Insights,
+    appliance_key,
     day_temperatures,
     expected_gas,
     gas_model,
@@ -61,9 +63,9 @@ def day_records(h: HouseInsights, now: datetime) -> list[dict]:
     tz, house = h.rates.tz, h.s.house
     elec = {d.day: d for d in h.meter.complete_days("electricity")}
     gas = {d.day: d for d in h.meter.complete_days("gas")}
-    temps = day_temperatures(h.stats.means.get(house.outdoor_temperature or "", {}), tz)
-    temps.pop(now.astimezone(tz).date(), None)
+    temps = h.temps(now)
     model = gas_model(list(gas.values()), temps)
+    _, car = h.split_days()
     rooms = {n: day_temperatures(h.stats.means.get(e, {}), tz) for n, e in house.rooms.items()}
     intensity = h.stats.means.get(house.carbon_intensity or "", {})
     cut = (h.rates.fallback.peak_p + h.rates.fallback.offpeak_p) / 2
@@ -76,6 +78,11 @@ def day_records(h: HouseInsights, now: datetime) -> list[dict]:
                 "hh": _half_hours(e, tz, lambda r: r.kwh - r.ev_kwh),
                 "low_w": round(mean(sorted(r.kwh for r in e.rows)[:3]) * 2000),
             }
+            if not has_split(e) and day in car:
+                # Before Octopus reported the car, the charger's own sensor says what it took.
+                rec["e"]["ev_est"] = _r(car[day])
+                rec["e"]["hh"] = _half_hours(e, tz, lambda r: max(0.0, r.kwh - h.charger_kwh(r.at) / 2))
+                rec["e"]["ev_hh"] = _half_hours(e, tz, lambda r: min(r.kwh, h.charger_kwh(r.at) / 2))
             if has_split(e):
                 full = [r for r in e.rows if r.kwh - r.ev_kwh > 0 and (r.pence - r.ev_pence) / (r.kwh - r.ev_kwh) > cut]
                 rec["e"] |= {
@@ -117,7 +124,7 @@ def recent_hours(h: HouseInsights, now: datetime, days: int = 14) -> dict:
     start = (now - timedelta(days=days)).astimezone(UTC).replace(minute=0, second=0, microsecond=0)
     hours = [start + i * HOUR for i in range(days * 24)]
     gas = hourly(list(h.meter.rows["gas"].values()))
-    outdoor = h.stats.means.get(house.outdoor_temperature or "", {})
+    outdoor = h.outdoor()
     return {
         "start": int(start.timestamp()),
         "outdoor": [_r(outdoor.get(t), 1) for t in hours],
@@ -270,6 +277,44 @@ def categories(days: list[Day], standing: bool = False) -> dict:
     }
 
 
+def lights(days: list[Day], known: dict[str, dict], full_p: float) -> list[dict]:
+    """Each light's hours and estimated energy over the last 30 days, at the best wattage known now."""
+    recent = [d for d in days if d.switches][-30:]
+    out = []
+    for eid in sorted({e for d in recent for e in d.switches} & set(known)):
+        on = [d.switches.get(eid, {}).get("on_minutes", 0.0) for d in recent]
+        hours = sum(on) / 60
+        if hours < 0.05:
+            continue
+        info = known[eid]
+        kwh = hours * info["watts"] / 1000
+        per_day = 1 / len(recent)
+        out.append(
+            {
+                "name": info["name"],
+                "watts": info["watts"],
+                "source": info["source"],
+                "days": len(recent),
+                "hours_per_day": _r(hours * per_day, 1),
+                "switched_on": sum(d.switches.get(eid, {}).get("starts", 0) for d in recent),
+                "kwh": _r(kwh),
+                "gbp_per_year": _r(kwh * per_day * 365 * full_p / 100),
+            }
+        )
+    return sorted(out, key=lambda x: -x["kwh"])
+
+
+def appliances(h: HouseInsights) -> list[dict]:
+    out = []
+    for name, a in h.s.house.appliances.items():
+        water = h.stats.changes.get(a.water or "", {})
+        runs = [{"start": t, **r} for t, r in h.log.runs.get(name, {}).items()]
+        out.append(
+            {"name": name, "runs": runs[-60:], "months": monthly(h.stats.changes.get(a.energy, {}), water, h.rates.tz)}
+        )
+    return out
+
+
 # Findings
 
 
@@ -418,7 +463,79 @@ def findings(ins: Insights, extra: dict) -> list[dict]:
             text += f" The {worst} loses heat fastest, at {rooms[worst]:.1f} hours."
         add("gas", "info", f"The house takes about {v:.1f} hours to cool by 1 °C", text)
 
-    if y := extra.get("year_on_year", {}).get("gas"):
+    ahead = extra.get("outlook") or {}
+    v, a = get("forecast_7_days")
+    if v is not None:
+        add(
+            "forecast",
+            "info",
+            f"The next seven days should cost about {_gbp(v)}",
+            f"That is {a['gas_kwh']:.0f} kWh of gas and {a['electricity_kwh']:.0f} kWh of electricity. The coldest day "
+            f"looks like {_day(a['coldest_day'])}, averaging {a['coldest_mean_c']:.0f} °C.",
+        )
+    if y := ahead.get("year"):
+        add(
+            "forecast",
+            "info",
+            f"The next 12 months should cost about {_gbp(y['gbp'])} at today's prices",
+            f"The weather alone could make that {_gbp(y['lo'])} in a mild year or {_gbp(y['hi'])} in a cold one, "
+            f"going by the last {y['years']} years. Changes in how you live matter more than that.",
+        )
+    effect = ahead.get("drivers") or {}
+    if w := effect.get("wind"):
+        add(
+            "gas",
+            "watch" if w["percent"] >= 10 else "info",
+            f"A windy day takes about {w['percent']}% more gas",
+            f"That is {w['kwh']:.0f} kWh for a day averaging {w['windy_mph']} mph instead of the usual "
+            f"{w['usual_mph']} mph, at the same temperature. Wind gets heat out through gaps, so draught-proofing "
+            "doors, windows and the loft hatch is the cheap thing to try.",
+        )
+    if w := effect.get("sun"):
+        add(
+            "gas",
+            "good",
+            f"A bright day saves about {w['kwh']:.0f} kWh of gas against a dull one",
+            "Sunshine through the windows does some of the heating. Opening curtains on the sunny side by day, and "
+            "closing them at dusk, makes the most of it.",
+        )
+    if c := ahead.get("adjusted"):
+        less = c["change"] < 0
+        add(
+            "gas",
+            "good" if c["change"] <= -5 else "watch" if c["change"] >= 10 else "info",
+            f"Allowing for the weather, you use {abs(c['change'])}% {'less' if less else 'more'} gas than last winter"
+            if abs(c["change"]) >= 3
+            else "Allowing for the weather, your gas use is the same as last winter",
+            f"The last {c['days']} days used {c['kwh']:,} kWh. In the same weather, last winter's habits would have "
+            f"used {c['would_have_kwh']:,} kWh.",
+        )
+    panels = ahead.get("solar") or []
+    if panels:
+        x = next((x for x in panels if x["kwp"] == 4), panels[-1])
+        add(
+            "savings",
+            "info",
+            f"A {x['kwp']} kWp solar roof would have cut your bill by about {_gbp(x['saved_gbp'])} last year",
+            f"It would have made about {x['made_kwh']:,} kWh and the house would have used {x['used_kwh']:,} of them. "
+            "Selling the rest adds to that: the savings tab lets you set the price.",
+        )
+    lit = extra.get("lights") or []
+    if lit and lit[0]["days"] >= 3:
+        year = sum(x["gbp_per_year"] for x in lit)
+        guess = sum(1 for x in lit if x["source"] == "assumed")
+        text = f"{lit[0]['name']} uses the most, on for {lit[0]['hours_per_day']:g} hours a day."
+        if guess:
+            text += f" {guess} of the {len(lit)} lights still have an assumed wattage, so this is a rough figure."
+        add("appliances", "info", f"Your smart lights cost about {_gbp(year)} a year", text)
+    for x in extra.get("appliances") or []:
+        v, a = get(appliance_key(x["name"]))
+        if a.get("runs_30d"):
+            text = f"It reported {a['kwh_30d']:g} kWh"
+            text += f" and {a['litres_30d']:,} litres of water." if a.get("litres_30d") else "."
+            add("appliances", "info", f"{x['name']}: {a['runs_30d']} runs in the last 30 days", text)
+
+    if y := extra.get("year_on_year", {}).get("gas") if not ahead.get("adjusted") else None:
         add(
             "gas",
             "good" if y["change"] <= -3 else "info",
@@ -488,12 +605,18 @@ def _day(iso: str) -> str:
     return f"{d.day} {d:%B}"
 
 
-def history(h: HouseInsights, ins: Insights, ledger_days: list[Day], now: datetime) -> dict:
+def history(
+    h: HouseInsights,
+    ins: Insights,
+    ledger_days: list[Day],
+    now: datetime,
+    outlook: dict | None = None,
+    known_lights: dict[str, dict] | None = None,
+) -> dict:
     """Everything on the dashboard that changes hourly or slower."""
     tz, house = h.rates.tz, h.s.house
     elec, gas = h.meter.complete_days("electricity"), h.meter.complete_days("gas")
-    temps = day_temperatures(h.stats.means.get(house.outdoor_temperature or "", {}), tz)
-    temps.pop(now.astimezone(tz).date(), None)
+    temps = h.temps(now)
     extra = {
         "battery": battery_savings(elec, h.rates),
         "full_price": full_price_year(elec, h.rates),
@@ -501,6 +624,9 @@ def history(h: HouseInsights, ins: Insights, ledger_days: list[Day], now: dateti
         "year_on_year": {"electricity": year_on_year(elec), "gas": year_on_year(gas)},
         "week": week_shape(elec),
         "categories": categories(ledger_days),
+        "outlook": outlook or {},
+        "lights": lights(ledger_days, known_lights or {}, h.rates.fallback.peak_p),
+        "appliances": appliances(h),
     }
     t = h.rates.fallback
     return {

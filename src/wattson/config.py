@@ -30,6 +30,7 @@ class SwitchedLoad:
     match: str
     category: str = "lighting"
     watts: float | None = None
+    assumed_watts: float = 9.0  # for the dashboard's estimates, until the real figure is learned
     # Light strips list each segment as a light of its own, on top of the whole strip.
     exclude: list[str] = field(default_factory=lambda: ["*_segment_*"])
 
@@ -67,6 +68,15 @@ class Tariff:
 
 
 @dataclass(slots=True)
+class Appliance:
+    """An appliance that reports its own energy, and perhaps its water and whether it is running."""
+
+    energy: str  # kWh, always rising
+    water: str | None = None  # litres, always rising
+    state: str | None = None  # "run" while it is running
+
+
+@dataclass(slots=True)
 class House:
     """Home Assistant entities behind the household insights. All optional: each insight needs its own."""
 
@@ -74,7 +84,8 @@ class House:
     forecast: str | None = None  # a weather entity with a daily forecast
     rooms: dict[str, str] = field(default_factory=dict)  # room name -> indoor temperature sensor
     carbon_intensity: str | None = None  # gCO2/kWh of the grid
-    appliances: dict[str, str] = field(default_factory=dict)  # name -> energy sensor (kWh, always rising)
+    appliances: dict[str, Appliance] = field(default_factory=dict)  # a name may also give just the energy sensor
+    weather_service: str | None = None  # "open-meteo": sees the house's position to about 10 km
     dispatching: str = "binary_sensor.octopus_energy_*_intelligent_dispatching"
     bill_day: int = 1  # day of the month a bill starts, 1 to 28
     boiler_efficiency: float = 0.85
@@ -82,6 +93,12 @@ class House:
     def __post_init__(self) -> None:
         if not 1 <= self.bill_day <= 28:
             raise SystemExit("house.bill_day must be between 1 and 28")
+        if self.weather_service not in (None, "open-meteo"):
+            raise SystemExit('house.weather_service can only be "open-meteo"')
+        self.appliances = {
+            n: a if isinstance(a, Appliance) else Appliance(a) if isinstance(a, str) else Appliance(**a)
+            for n, a in self.appliances.items()
+        }
 
 
 @dataclass(slots=True)

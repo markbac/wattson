@@ -52,7 +52,13 @@ switched_loads:
 #     Office: sensor.office_temperature
 #   carbon_intensity: sensor.electricity_maps_co2_intensity
 #   appliances:                              # energy sensors (kWh) that only go up
-#     Washing machine: sensor.washing_machine_energy
+#     Dishwasher: sensor.dishwasher_energy
+#     Washing machine:                       # or with its water (litres) and whether it is running
+#       energy: sensor.washing_machine_energy
+#       water: sensor.washing_machine_water_consumption
+#       state: sensor.washing_machine_machine_state
+#   weather_service: open-meteo              # 16-day forecast, normal weather and solar. Sends the house's
+#                                            # position, rounded to about 10 km, to open-meteo.com
 #   bill_day: 1                              # day of the month your bill starts
 #   boiler_efficiency: 0.85
 
