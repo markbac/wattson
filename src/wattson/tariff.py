@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import bisect
 import logging
-from datetime import UTC, datetime, time, tzinfo
+from datetime import UTC, datetime, time, timedelta, tzinfo
 
 import httpx
 
@@ -26,17 +26,45 @@ def product_code(tariff_code: str) -> str:
     return "-".join(parts[2:-1])
 
 
+def half_hour(t: datetime) -> datetime:
+    """Start of the half hour holding ``t``, in UTC."""
+    t = t.astimezone(UTC)
+    return t.replace(minute=t.minute // 30 * 30, second=0, microsecond=0)
+
+
 class Rates:
+    """Pence per kWh at any time. What Octopus billed comes first, then smart-charging slots (which make the
+    whole house cheap), then published rates, then the configured tariff."""
+
     def __init__(self, fallback: Tariff, tz: tzinfo, periods: list[tuple[datetime, datetime, float]] | None = None):
         self.fallback = fallback
         self.tz = tz
+        self.billed: dict[datetime, float] = {}
+        self.cheap_slots: set[datetime] = set()
         self.update(periods or [])
+
+    def set_dispatches(self, spans: list[tuple[datetime, datetime]]) -> None:
+        """Mark every half hour a smart charge touches as cheap."""
+        slots = set()
+        for a, b in spans:
+            t = half_hour(a)
+            while t < b:
+                slots.add(t)
+                t += timedelta(minutes=30)
+        self.cheap_slots = slots
 
     def update(self, periods: list[tuple[datetime, datetime, float]]) -> None:
         self.periods = sorted(periods)
         self._starts = [p[0] for p in self.periods]
 
     def pence(self, t: datetime) -> float:
+        slot = half_hour(t)
+        if slot in self.billed:
+            return self.billed[slot]
+        usual = self._usual(t)
+        return min(usual, self.fallback.offpeak_p) if slot in self.cheap_slots else usual
+
+    def _usual(self, t: datetime) -> float:
         i = bisect.bisect_right(self._starts, t) - 1
         if i >= 0 and self.periods[i][1] > t:
             return self.periods[i][2]

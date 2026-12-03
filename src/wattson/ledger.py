@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .ambient import Ambient
 from .models import Allocation, Event
-from .tariff import Rates
+from .tariff import Rates, half_hour
 
 SAMPLE_HOURS = 10 / 3600
 HISTORY_DAYS = 800
@@ -38,6 +38,9 @@ class Day:
     switches: dict[str, dict] = field(default_factory=dict)  # entity -> on_minutes, kwh, starts
     evening_lights_on: str | None = None  # first switch-on after noon
     evening_lights_lux: float | None = None  # outdoor light level at that moment
+    peak_kwh: dict[str, float] = field(default_factory=dict)  # per category, at the full rate
+    # Half hour -> its price and kWh per category, so costs can follow when the price becomes known.
+    slots: dict[str, dict] = field(default_factory=dict)
 
     @property
     def temp_mean(self) -> float | None:
@@ -104,6 +107,7 @@ class Ledger:
 
     def _archive(self, day: Day | None) -> None:
         if day is not None and all(h["day"] != day.day for h in self.history):
+            day.slots = {}  # only needed while the price can still change
             self.history = (self.history + [asdict(day)])[-HISTORY_DAYS:]
             self._history_changed = True
 
@@ -125,13 +129,16 @@ class Ledger:
             day = self._day(a.at.astimezone(self.tz).date())
             if day is None:
                 continue
-            p = rates.pence(a.at)
+            slot = day.slots.setdefault(
+                half_hour(a.at).isoformat(), {"p": rates.pence(a.at), "peak": not rates.is_offpeak(a.at), "kwh": {}}
+            )
             for cat, w in a.parts.items():
                 kwh = w / 1000 * SAMPLE_HOURS
                 day.kwh[cat] = day.kwh.get(cat, 0.0) + kwh
-                day.pence[cat] = day.pence.get(cat, 0.0) + kwh * p
-                if cat == "ev" and not rates.is_offpeak(a.at):
-                    day.ev_peak_kwh += kwh
+                day.pence[cat] = day.pence.get(cat, 0.0) + kwh * slot["p"]
+                slot["kwh"][cat] = slot["kwh"].get(cat, 0.0) + kwh
+                if slot["peak"]:
+                    self._add_peak(day, cat, kwh)
             total_kwh = a.total / 1000 * SAMPLE_HOURS
             day.samples += 1
             day.hourly_kwh[a.at.astimezone(self.tz).hour] += total_kwh
@@ -159,6 +166,24 @@ class Ledger:
                 )
                 day.events = day.events[-50:]
         return added
+
+    @staticmethod
+    def _add_peak(day: Day, cat: str, kwh: float) -> None:
+        day.peak_kwh[cat] = day.peak_kwh.get(cat, 0.0) + kwh
+        if cat == "ev":
+            day.ev_peak_kwh = max(0.0, day.ev_peak_kwh + kwh)
+
+    def reprice(self, rates: Rates) -> None:
+        """Correct today's and yesterday's costs where the price of a half hour has changed since it was counted."""
+        for day in (self.state.yesterday, self.state.today):
+            for key, slot in day.slots.items() if day else ():
+                t = datetime.fromisoformat(key)
+                p, peak = rates.pence(t), not rates.is_offpeak(t)
+                for cat, kwh in slot["kwh"].items():
+                    day.pence[cat] += kwh * (p - slot["p"])
+                    if peak != slot["peak"]:
+                        self._add_peak(day, cat, kwh if peak else -kwh)
+                slot["p"], slot["peak"] = p, peak
 
     def _add_ambient(self, day: Day, t: datetime, kwh: float, amb: Ambient) -> None:
         temp = amb.temp(t)

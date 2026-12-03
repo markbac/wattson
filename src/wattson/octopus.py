@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -21,7 +22,53 @@ ACCOUNT_Q = """query($a:String!){account(accountNumber:$a){electricityAgreements
 TELEMETRY_Q = """query($d:String!,$s:DateTime!,$e:DateTime!){
   smartMeterTelemetry(deviceId:$d,grouping:TEN_SECONDS,start:$s,end:$e){readAt demand}}"""
 
+# Settled half-hourly readings with what Octopus charged for each.
+MEASUREMENTS_Q = """query($a:String!,$s:DateTime!,$e:DateTime!,$c:String){account(accountNumber:$a){properties{
+  measurements(first:1000,after:$c,startAt:$s,endAt:$e,utilityFilters:[{%s}]){
+    pageInfo{hasNextPage endCursor}
+    edges{node{value ... on IntervalMeasurementType{startAt}
+      metaData{statistics{label type value costInclTax{estimatedAmount}}}}}}}}}"""
+FILTERS = {
+    "electricity": "electricityFilters:{readingFrequencyType:THIRTY_MIN_INTERVAL,readingDirection:CONSUMPTION}",
+    "gas": "gasFilters:{readingFrequencyType:THIRTY_MIN_INTERVAL}",
+}
+
 CHUNK = timedelta(hours=2)
+
+
+@dataclass(frozen=True, slots=True)
+class HalfHour:
+    """One settled half hour. Costs are pence including VAT; ``pence`` is None where Octopus gave none."""
+
+    at: datetime
+    kwh: float
+    pence: float | None = None
+    standing: float = 0.0
+    ev_kwh: float = 0.0  # part of kwh that went into the car, on tariffs that price it separately
+    ev_pence: float = 0.0
+
+
+def _half_hour(node: dict) -> HalfHour:
+    pence, standing, ev_kwh, ev_pence = None, 0.0, 0.0, 0.0
+    for s in (node.get("metaData") or {}).get("statistics") or []:
+        cost = float((s.get("costInclTax") or {}).get("estimatedAmount") or 0)
+        if s.get("type") == "STANDING_CHARGE_COST":
+            standing += cost
+        elif s.get("type") == "CONSUMPTION_COST":
+            pence = (pence or 0.0) + cost
+            if (s.get("label") or "").startswith("EV "):
+                ev_kwh += float(s.get("value") or 0)
+                ev_pence += cost
+    at = datetime.fromisoformat(node["startAt"]).astimezone(UTC)
+    kwh = float(node["value"])
+    return HalfHour(
+        at,
+        round(kwh, 4),
+        None if pence is None else round(pence, 4),
+        round(standing, 4),
+        round(ev_kwh, 4),
+        round(ev_pence, 4),
+    )
 
 
 class OctopusError(RuntimeError):
@@ -88,6 +135,28 @@ class Octopus:
                     seen[datetime.fromisoformat(row["readAt"])] = float(row["demand"])
             t = e
         return [Sample(at, w) for at, w in sorted(seen.items())]
+
+    def half_hours(self, fuel: str, start: datetime, end: datetime) -> list[HalfHour]:
+        """Settled half hours of ``fuel`` between ``start`` and ``end``. The newest are a day or two old."""
+        out: list[HalfHour] = []
+        cursor = None
+        while True:
+            data = self._gql(
+                MEASUREMENTS_Q % FILTERS[fuel],
+                {
+                    "a": self._account,
+                    "s": start.astimezone(UTC).isoformat(),
+                    "e": end.astimezone(UTC).isoformat(),
+                    "c": cursor,
+                },
+            )
+            pages = [p["measurements"] for p in data["account"]["properties"] if p.get("measurements")]
+            out += [_half_hour(e["node"]) for page in pages for e in page["edges"]]
+            # With several properties only the first can be followed past a page; 1000 rows is 20 days.
+            more = pages[0]["pageInfo"] if pages else {}
+            if not more.get("hasNextPage") or len(pages) > 1:
+                return out
+            cursor = more["endCursor"]
 
     @property
     def http(self) -> httpx.Client:

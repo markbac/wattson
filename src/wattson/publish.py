@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
 
 import paho.mqtt.client as mqtt
 
 from . import __version__
 from .config import Settings
+from .house import appliance_key
 from .ledger import Day
 
 log = logging.getLogger(__name__)
@@ -65,7 +68,54 @@ INSIGHTS = {
         "Always-on cost per year",
         {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:cash"},
     ),
+    "gas_per_degree": (
+        "Gas per degree colder",
+        {"unit_of_measurement": "kWh/°C", "state_class": "measurement", "icon": "mdi:fire"},
+    ),
+    "gas_vs_weather": (
+        "Gas against the weather",
+        {"unit_of_measurement": "%", "state_class": "measurement", "icon": "mdi:scale-balance"},
+    ),
+    "thermostat_saving": (
+        "Yearly saving from 1 °C lower",
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:thermostat"},
+    ),
+    "indoor_temperature": (
+        "Indoor temperature",
+        {"device_class": "temperature", "unit_of_measurement": "°C", "state_class": "measurement"},
+    ),
+    "cooling_time": (
+        "Time to lose 1 °C",
+        {"device_class": "duration", "unit_of_measurement": "h", "state_class": "measurement"},
+    ),
+    "warm_up_time": (
+        "Time to gain 1 °C",
+        {"device_class": "duration", "unit_of_measurement": "h", "state_class": "measurement"},
+    ),
+    "base_load_change": (
+        "Base load change",
+        {"device_class": "power", "unit_of_measurement": "W", "state_class": "measurement"},
+    ),
+    "full_price_cost": (
+        "House electricity at full price (30 days)",
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:clock-alert-outline"},
+    ),
+    "last_car_charge": (
+        "Last car charge cost",
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:car-electric"},
+    ),
+    "projected_bill": (
+        "Projected bill",
+        {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:receipt-text-clock"},
+    ),
+    "carbon_footprint": (
+        "Carbon per day (30 days)",
+        {"unit_of_measurement": "kg", "state_class": "measurement", "icon": "mdi:molecule-co2"},
+    ),
+    "cleanest_hour": ("Cleanest hour for electricity", {"icon": "mdi:leaf"}),
 }
+
+BINARY_INSIGHTS = {"base_load_rising": ("Base load rising", {"device_class": "problem"})}
 
 
 def label(category: str) -> str:
@@ -75,6 +125,14 @@ def label(category: str) -> str:
 class Publisher:
     def __init__(self, s: Settings):
         self.s = s
+        self.tz = ZoneInfo(s.timezone)
+        self.insights = INSIGHTS | {
+            appliance_key(name): (
+                f"{name} last use cost",
+                {"unit_of_measurement": "GBP", "state_class": "measurement", "icon": "mdi:cash"},
+            )
+            for name in s.house.appliances
+        }
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="wattson")
         if s.mqtt_user:
             self.client.username_pw_set(s.mqtt_user, s.mqtt_password)
@@ -114,17 +172,31 @@ class Publisher:
     def _device(self) -> dict:
         return {"identifiers": ["wattson"], "name": "Wattson", "manufacturer": "wattson", "sw_version": __version__}
 
-    def _sensor(self, uid: str, name: str, state_topic: str, **extra) -> None:
+    def _sensor(self, uid: str, name: str, state_topic: str, component: str = "sensor", **extra) -> None:
         cfg = {
             "unique_id": f"wattson_{uid}",
-            "object_id": f"wattson_{uid}",
+            "default_entity_id": f"{component}.wattson_{uid}",
             "name": name,
             "state_topic": state_topic,
             "availability_topic": self._t("status"),
             "device": self._device(),
             **extra,
         }
-        self.client.publish(f"{self.s.discovery_prefix}/sensor/wattson/{uid}/config", json.dumps(cfg), retain=True)
+        topic = f"{self.s.discovery_prefix}/{component}/wattson/{uid}/config"
+        self.client.publish(topic, json.dumps(cfg), retain=True)
+
+    def _daily_total(self, uid: str, name: str, state_topic: str, **extra) -> None:
+        """A total that starts again each day. It can also go down as prices are corrected, so Home Assistant is
+        told when it restarted."""
+        self._sensor(
+            uid,
+            name,
+            state_topic,
+            state_class="total",
+            value_template="{{ value_json.value }}",
+            last_reset_value_template="{{ value_json.last_reset }}",
+            **extra,
+        )
 
     def _discovery(self) -> None:
         for cat in self.s.categories:
@@ -145,13 +217,12 @@ class Publisher:
                 unit_of_measurement="kWh",
                 state_class="total_increasing",
             )
-            self._sensor(
+            self._daily_total(
                 f"{cat}_cost_today",
                 f"{name} cost today",
                 self._t(cat, "cost_today"),
                 device_class="monetary",
                 unit_of_measurement="GBP",
-                state_class="total",
             )
         self._sensor(
             "always_on_level",
@@ -168,21 +239,19 @@ class Publisher:
             state_class="total_increasing",
             icon="mdi:kettle",
         )
-        self._sensor(
+        self._daily_total(
             "ev_peak_energy_today",
             "Car charging at peak rate today",
             self._t("ev_peak_energy_today"),
             device_class="energy",
             unit_of_measurement="kWh",
-            state_class="total_increasing",
         )
-        self._sensor(
+        self._daily_total(
             "cost_today",
             "Electricity cost today",
             self._t("cost_today"),
             device_class="monetary",
             unit_of_measurement="GBP",
-            state_class="total",
         )
         self._sensor(
             "data_lag",
@@ -200,32 +269,39 @@ class Publisher:
             json_attributes_topic=self._t("events", "attributes"),
             icon="mdi:format-list-bulleted",
         )
-        for key, (name, extra) in INSIGHTS.items():
-            self._sensor(
-                key,
-                name,
-                self._t("insights", key, "state"),
-                json_attributes_topic=self._t("insights", key, "attributes"),
-                **extra,
-            )
+        for component, sensors in (("sensor", self.insights), ("binary_sensor", BINARY_INSIGHTS)):
+            for key, (name, extra) in sensors.items():
+                self._sensor(
+                    key,
+                    name,
+                    self._t("insights", key, "state"),
+                    component,
+                    json_attributes_topic=self._t("insights", key, "attributes"),
+                    **extra,
+                )
 
     def publish(self, day: Day, power_now: dict[str, float], floor_w: float, lag_min: float, standing_p: float) -> None:
         pub = self.client.publish
+        midnight = datetime.combine(date.fromisoformat(day.day), time(), self.tz).isoformat()
+
+        def total(value: float, nd: int = 2) -> str:
+            return json.dumps({"value": round(value, nd), "last_reset": midnight})
+
         for cat in self.s.categories:
             pub(self._t(cat, "power"), round(power_now.get(cat, 0.0)), retain=True)
             pub(self._t(cat, "energy_today"), round(day.kwh.get(cat, 0.0), 3), retain=True)
-            pub(self._t(cat, "cost_today"), round(day.pence.get(cat, 0.0) / 100, 2), retain=True)
+            pub(self._t(cat, "cost_today"), total(day.pence.get(cat, 0.0) / 100), retain=True)
         pub(self._t("always_on_level"), round(floor_w), retain=True)
         pub(self._t("kettle_boils_today"), len(day.kettle_starts), retain=True)
-        pub(self._t("ev_peak_energy_today"), round(day.ev_peak_kwh, 3), retain=True)
-        pub(self._t("cost_today"), round((sum(day.pence.values()) + standing_p) / 100, 2), retain=True)
+        pub(self._t("ev_peak_energy_today"), total(day.ev_peak_kwh, 3), retain=True)
+        pub(self._t("cost_today"), total((sum(day.pence.values()) + standing_p) / 100), retain=True)
         pub(self._t("data_lag"), round(lag_min, 1), retain=True)
         pub(self._t("events", "state"), len(day.events), retain=True)
         pub(self._t("events", "attributes"), json.dumps({"events": day.events[-20:]}), retain=True)
 
     def publish_insights(self, insights: dict[str, tuple[float | str | None, dict]]) -> None:
         for key, (state, attrs) in insights.items():
-            if key not in INSIGHTS:
+            if key not in self.insights and key not in BINARY_INSIGHTS:
                 continue
             self.client.publish(self._t("insights", key, "state"), "None" if state is None else state, retain=True)
             self.client.publish(self._t("insights", key, "attributes"), json.dumps(attrs), retain=True)

@@ -11,8 +11,11 @@ from zoneinfo import ZoneInfo
 from . import analytics, config, heartbeat, switches
 from .allocate import StepSeries, SumSeries, run
 from .ambient import Ambient
+from .hastats import HAStats
 from .homeassistant import HomeAssistant
+from .house import HouseInsights
 from .ledger import Ledger
+from .meter import MeterStore
 from .models import Sample
 from .octopus import Octopus
 from .publish import Publisher
@@ -97,6 +100,9 @@ def cycle(
     if tempest is not None and wbuf is not None:
         update_weather(tempest, wbuf, amb, start - timedelta(hours=1), now)
 
+    if s.house.dispatching:
+        rates.set_dispatches(ha.dispatches(s.house.dispatching, now))
+
     known = ha.known_series(s.known_loads, start - timedelta(hours=1), now)
 
     # Lights and other switched loads: learn each one's wattage from new switchings, then take it out.
@@ -119,6 +125,7 @@ def cycle(
     final = [a for a in allocations if a.at <= settle]
     final_events = [e for e in events if e.end <= settle]
     added = ledger.add(final, final_events, rates, amb)
+    ledger.reprice(rates)
     if ledger.last_ts is not None:
         ledger.add_switches(on, watts, category, prev or start, ledger.last_ts, amb)
     if s.always_on_w is None:
@@ -144,6 +151,12 @@ def cycle(
     ledger.save()
     log.info("Added %d readings up to %s; %d events in window", added, settle.isoformat(), len(events))
     return lag
+
+
+def house_cycle(house: HouseInsights, octo: Octopus, ledger: Ledger, pub: Publisher, now: datetime) -> None:
+    house.refresh(octo, now)
+    days = ledger.completed_days() + ([ledger.state.today] if ledger.state.today else [])
+    pub.publish_insights(house.insights(days, now))
 
 
 def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: list[dict]) -> dict:
@@ -218,6 +231,8 @@ def main() -> None:
     amb = Ambient(tz, lat, lon, heating_base_c=s.heating_base_c)
     wbuf = WeatherBuffer()
     ledger = Ledger(s.state_dir / "state.json", tz)
+    house = HouseInsights(s, MeterStore(s.state_dir / "meter.json", tz), HAStats(s.ha_url, s.ha_token), rates, lat, lon)
+    house_due = 0.0
     pub = Publisher(s)
     pub.connect()
 
@@ -240,6 +255,14 @@ def main() -> None:
             lag = cycle(s, octo, ha, ledger, pub, rates, buf, amb, tempest, wbuf)
             ok, msg = heartbeat.status(lag, s.max_lag_minutes, pub.connected)
             heartbeat.beat(octo.http, s.heartbeat_url, ok, msg, lag)
+            if time.monotonic() >= house_due:
+                house_due = time.monotonic() + 3600
+                try:
+                    house_cycle(house, octo, ledger, pub, datetime.now(UTC))
+                    if house.meter.filling:
+                        house_due = 0.0  # every poll until the past has been fetched
+                except Exception:  # noqa: BLE001 - the live breakdown matters more
+                    log.exception("Could not work out the household insights")
         except Exception as e:  # noqa: BLE001 - keep the service alive; next poll retries
             log.exception("Poll failed")
             heartbeat.beat(octo.http, s.heartbeat_url, False, f"Poll failed: {type(e).__name__}")
