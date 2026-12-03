@@ -76,7 +76,7 @@ def test_a_poll_learns_the_lamp_and_publishes_insights(tmp_path):
             FakeTempest(),
             main.WeatherBuffer(),
         )
-    assert len(ledger.state.light_steps["light.lamp"]) >= 4
+    assert len(ledger.state.light_steps) >= 4
     day = pub.day
     assert day.kwh["lighting"] == pytest.approx(0.06 * 0.5 * 9, rel=0.05)
     assert day.switches["light.lamp"]["starts"] == 9

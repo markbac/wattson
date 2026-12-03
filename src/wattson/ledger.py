@@ -55,7 +55,7 @@ class State:
     floor_w: float | None = None
     today: Day | None = None
     yesterday: Day | None = None
-    light_steps: dict[str, list[float]] = field(default_factory=dict)  # entity -> recent meter steps
+    light_steps: list[dict] = field(default_factory=list)  # recent switchings: entities changed, meter step
 
 
 class Ledger:
@@ -73,7 +73,7 @@ class Ledger:
                 floor_w=raw.get("floor_w"),
                 today=Day(**raw["today"]) if raw.get("today") else None,
                 yesterday=Day(**raw["yesterday"]) if raw.get("yesterday") else None,
-                light_steps=raw.get("light_steps") or {},
+                light_steps=raw.get("light_steps") if isinstance(raw.get("light_steps"), list) else [],
             )
         if self.history_path.exists():
             self.history = json.loads(self.history_path.read_text(encoding="utf-8"))

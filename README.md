@@ -11,7 +11,7 @@ With outdoor temperature from Tempest weather stations and the sun's position, i
 For every 10-second reading:
 
 1. **Known loads** take exactly what their Home Assistant sensors report.
-2. **Lights** (and any other switches you list) take their wattage while Home Assistant shows them on. Wattson learns each light's wattage from the meter: every time it switches on or off with nothing else changing within a minute, the reading steps by its wattage, and the median of those steps is the estimate. It needs four such switchings, so expect a day or two before a light is counted.
+2. **Lights** (and any other switches you list) take their wattage while Home Assistant shows them on. Wattson learns each light's wattage from the meter. Every switching, of one light or a dozen at sunset, steps the reading by the sum of the wattages that changed; switches within 30 seconds of each other count as one switching. A least-squares fit over the last 500 switchings gives each light's share. Lights that only ever switch together split their step evenly; each time one switches alone or in a different set, the fit can tell them apart. Switchings that disagree badly with the rest (the kettle went on at the same moment) are dropped. A light is counted once it has been part of four switchings.
 3. **Always-on** takes the steady floor the house never drops below. It is learned from the data unless you set it.
 4. **Switch-on events** are matched by size, duration, time of day and rhythm: a kettle boils once at about 2.4–3 kW, an oven element cycles every few minutes, a car charges at 7 kW for hours.
 5. **Background** is the slow-moving level of what remains: fridge compressors, heating pumps, lights Home Assistant doesn't know about.
@@ -63,7 +63,7 @@ Analytics sensors, with more detail in their attributes:
 | `heating_degree_days_today` | °C·d so far | |
 | `daylight_hours_today` | hours | sunrise, sunset |
 | `dark_energy_today` | kWh | dark hours, share of the day |
-| `lights_on` | lights on now | per light: on, learned watts, steps seen, on-minutes, kWh and switch-ons today |
+| `lights_on` | lights on now | per light: on, learned watts, switchings seen, on-minutes, kWh and switch-ons today |
 | `evening_lights_on` | first light on after noon | minutes after sunset, outdoor lux then, and the 30-day typical of both |
 | `weather_sensitivity` | extra kWh a day per °C colder | no-heating kWh per day, fit (R²), days used |
 | `yesterday_vs_weather` | % above or below expected | actual, expected, mean temperature, degree days |
@@ -82,7 +82,7 @@ Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another hea
 - Octopus telemetry arrives a few minutes late, and Wattson waits another 10 minutes so each reading has context on both sides. Sensors trail real time by roughly 15 minutes.
 - Loads that never switch off (servers, routers, standby) can only be split by measuring them with plugs.
 - Appliances with the same power draw are told apart by duration, rhythm and time of day, so expect some mislabels.
-- A light's wattage is learned at one brightness. Dimmed lights are counted at their usual level, and lights that only ever switch together (scenes, groups) never switch alone, so give them `watts` in `config.yaml`. LED bulbs under about 5 W are lost in the meter's noise.
+- A light's wattage is learned at one brightness, so dimmed lights are counted at their usual level. Lights that always switch together get an equal share of their combined wattage until something tells them apart; the total is right, the split may not be. Give a light `watts` in `config.yaml` if you know it, and it is taken out of the shared steps. LED bulbs under about 5 W are hard to tell from the meter's noise unless switched in a group.
 - Learning relies on Home Assistant's clock and the meter's agreeing within about 10 seconds.
 
 ## Development

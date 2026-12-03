@@ -102,12 +102,12 @@ def cycle(
     # Lights and other switched loads: learn each one's wattage from new switchings, then take it out.
     rules = ha.switched_entities(s.switched_loads)
     history = ha.on_off_history(sorted(rules), start - timedelta(hours=1), now)
-    switches.remember(ledger.state.light_steps, switches.steps(samples, history, prev, settle))
-    watts = {
-        eid: rule.watts if rule.watts is not None else switches.estimate(ledger.state.light_steps, eid)
-        for eid, rule in rules.items()
-    }
-    watts = {eid: w for eid, w in watts.items() if w}
+    ledger.state.light_steps = switches.remember(
+        ledger.state.light_steps, switches.steps(samples, history, prev, settle)
+    )
+    fixed = {eid: rule.watts for eid, rule in rules.items() if rule.watts is not None}
+    watts = {**switches.estimate_all(ledger.state.light_steps, fixed), **fixed}
+    watts = {eid: w for eid, w in watts.items() if eid in rules and w}
     on = {eid: switches.intervals(ch, now) for eid, ch in history.items()}
     category = {eid: rule.category for eid, rule in rules.items()}
     for cat, pts in switches.category_series(on, watts, category).items():
@@ -141,15 +141,16 @@ def cycle(
     return lag
 
 
-def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: dict) -> dict:
+def live_insights(day, amb: Ambient, history: dict, watts: dict, steps: list[dict]) -> dict:
     """Sensors that describe the present: outdoor temperature and which lights are on."""
     latest = amb.weather.latest if amb.weather else None
+    seen = switches.seen(steps)
     temp = latest.temp_c if latest else None
     lights = {
         eid: {
             "on": bool(ch) and sorted(ch)[-1][1],
             "watts": round(watts[eid]) if eid in watts else None,
-            "steps_seen": len(steps.get(eid, [])),
+            "switchings_seen": seen[eid],
             **day.switches.get(eid, {}),
         }
         for eid, ch in sorted(history.items())

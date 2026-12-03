@@ -43,32 +43,81 @@ def test_intervals_close_at_end_and_ignore_repeats():
     assert switches.transitions(ch) == [(m(5), True), (m(10), False), (m(20), True)]
 
 
+def learn(hours, lights, seed=1, extra=()):
+    """Meter readings for lights given as {entity: (watts, on-spans)}, and the switchings learned from them."""
+    samples = meter(hours, [(w, spans) for w, spans in lights.values()] + list(extra), seed=seed)
+    history = {eid: changes(spans) for eid, (_, spans) in lights.items()}
+    return switches.steps(samples, history, None, m(hours * 60))
+
+
 def test_wattage_is_learned_from_isolated_switchings():
     kitchen = [(m(10), m(40)), (m(60), m(90)), (m(120), m(125))]
     hall = [(m(20), m(70))]
-    samples = meter(3, [(60, kitchen), (9, hall)])
-    store = {}
-    switches.remember(
-        store, switches.steps(samples, {"light.kitchen": changes(kitchen), "light.hall": changes(hall)}, None, m(180))
-    )
-    assert len(store["light.kitchen"]) == 6
-    assert switches.estimate(store, "light.kitchen") == pytest.approx(60, abs=6)
-    assert switches.estimate(store, "light.hall") is None  # only two steps so far
+    store = learn(3, {"light.kitchen": (60, kitchen), "light.hall": (9, hall)})
+    est = switches.estimate_all(store)
+    assert switches.seen(store) == {"light.kitchen": 6, "light.hall": 2}
+    assert est["light.kitchen"] == pytest.approx(60, abs=6)
+    assert "light.hall" not in est  # only two switchings so far
 
 
-def test_simultaneous_switchings_are_not_learned():
+def test_lights_that_always_switch_together_share_the_step():
+    # Ten lights come on within a few seconds of each other at sunset, and go off together at bedtime.
+    lights = {}
+    for i in range(10):
+        spans = [(m(60 * d + 10) + timedelta(seconds=2 * i), m(60 * d + 40) + timedelta(seconds=i)) for d in range(3)]
+        lights[f"light.{i}"] = (10 + 5 * i, spans)  # 10 W to 55 W, 325 W in all
+    store = learn(3, lights)
+    assert len(store) == 6 and all(len(o["c"]) == 10 for o in store)
+    est = switches.estimate_all(store)
+    assert set(est) == set(lights)
+    assert all(w == pytest.approx(32.5, abs=2) for w in est.values())
+    assert sum(est.values()) == pytest.approx(325, abs=10)
+
+
+def test_different_combinations_tell_lights_apart():
+    # A scene switches all three together, but each also gets switched on its own some evenings.
+    big, mid, small = [], [], []
+    for d in range(4):
+        h = 120 * d
+        big += [(m(h + 10), m(h + 20))]
+        mid += [(m(h + 30), m(h + 40))]
+        small += [(m(h + 50), m(h + 60))]
+        both = (m(h + 80), m(h + 100))
+        big.append(both)
+        mid.append((both[0] + timedelta(seconds=3), both[1]))
+        small.append((both[0] + timedelta(seconds=5), both[1] + timedelta(seconds=4)))
+    est = switches.estimate_all(learn(8, {"light.big": (100, big), "light.mid": (40, mid), "light.small": (8, small)}))
+    assert est["light.big"] == pytest.approx(100, abs=4)
+    assert est["light.mid"] == pytest.approx(40, abs=4)
+    assert est["light.small"] == pytest.approx(8, abs=4)
+
+
+def test_a_switching_spoiled_by_another_appliance_is_dropped():
+    spans = [(m(10 + 20 * i), m(20 + 20 * i)) for i in range(6)]
+    kettle = [(m(10) + timedelta(seconds=15), m(13))]  # switches on just after the light's first switch-on
+    store = learn(3, {"light.lamp": (60, spans)}, extra=[(2500, kettle)])
+    assert max(o["w"] for o in store) > 2000
+    assert switches.estimate_all(store)["light.lamp"] == pytest.approx(60, abs=6)
+
+
+def test_fixed_wattages_are_taken_out_of_shared_steps():
+    a = [(m(10), m(40)), (m(70), m(100)), (m(130), m(160)), (m(190), m(220))]
+    b = [(x + timedelta(seconds=5), y + timedelta(seconds=5)) for x, y in a]
+    store = learn(4, {"light.a": (60, a), "switch.b": (200, b)})
+    assert switches.estimate_all(store, {"switch.b": 200}) == {"light.a": pytest.approx(60, abs=6)}
+
+
+def test_switchings_too_close_to_another_are_not_learned():
     a = [(m(10), m(40))]
-    b = [(m(10) + timedelta(seconds=20), m(70))]
-    samples = meter(2, [(60, a), (40, b)])
-    got = switches.steps(samples, {"light.a": changes(a), "light.b": changes(b)}, None, m(120))
-    assert len(got["light.a"]) == 1  # only the lone switch-off at 40 min
-    assert got["light.a"][0] == pytest.approx(60, abs=10)
+    b = [(m(10) + timedelta(seconds=45), m(70))]  # too far apart to be one switching, too close to measure
+    store = learn(2, {"light.a": (60, a), "light.b": (40, b)})
+    assert [o["c"] for o in store] == [{"light.a": -1}, {"light.b": -1}]
 
 
 def test_steps_are_counted_once_across_polls():
     spans = [(m(10), m(40))]
     samples = meter(1, [(60, spans)])
-    assert len(switches.steps(samples, {"l": changes(spans)}, m(20), m(60))["l"]) == 1
+    assert len(switches.steps(samples, {"l": changes(spans)}, m(20), m(60))) == 1
 
 
 def test_learned_lighting_is_taken_out_of_the_signal():
