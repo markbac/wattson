@@ -214,6 +214,10 @@ Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another hea
 - The gas model treats each day alone. A mild day straight after a cold spell looks high, because the house is still warming up.
 - An appliance's cost is only as good as its energy sensor. One that reports late or in large jumps puts the use in the wrong hour.
 
+## Versions
+
+The foot of the dashboard shows the version, the commit it was built from and when, such as "Wattson 0.2.0 · 0bbe3ad · built 4 Dec 2026, 15:40". The same version and commit are on the Wattson device in Home Assistant and in the first line of the log. Docker records the commit and time when it builds from a git checkout; nothing needs setting. The version is `__version__` in `src/wattson/__init__.py`, and each one has a [release](https://github.com/markbac/wattson/releases) saying what changed.
+
 ## Development
 
 ```sh

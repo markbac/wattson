@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from fnmatch import fnmatch
 from zoneinfo import ZoneInfo
 
-from . import alerts, analytics, backup, config, heartbeat, outlook, smartcharge, switches, views
+from . import alerts, analytics, backup, config, heartbeat, outlook, smartcharge, switches, version, views
 from .allocate import StepSeries, SumSeries, run
 from .ambient import Ambient
 from .devices import DeviceStore
@@ -332,6 +332,7 @@ def locate(s, tempest: Tempest | TempestListener | None, ha: HomeAssistant) -> t
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)  # its INFO lines include the secret heartbeat URL
+    log.info("%s", version.line())
     s = config.load()
     tz = ZoneInfo(s.timezone)
     octo = Octopus(s.octopus_api_key, s.octopus_account)
@@ -375,6 +376,7 @@ def main() -> None:
         devices = DeviceStore(s.state_dir / "devices.json", s.known_loads, s.categories)
         s.known_loads, s.category_labels = devices.loads(), devices.labels()
         web = Dashboard(s.dashboard.host, s.dashboard.port, timeline, devices, s.dashboard.editable, s.dashboard.names)
+        web.put("about", version.about())
         web.start()
     meter, stats = MeterStore(s.state_dir / "meter.json", tz), HAStats(s.ha_url, s.ha_token)
     house = HouseInsights(s, meter, stats, rates, lat, lon, ha, timeline, devices)

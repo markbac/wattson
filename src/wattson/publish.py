@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import paho.mqtt.client as mqtt
 
-from . import __version__
+from . import version
 from .config import Settings
 from .house import appliance_key
 from .ledger import Day
@@ -196,7 +196,7 @@ class Publisher:
         self.client.disconnect()
 
     def _device(self) -> dict:
-        return {"identifiers": ["wattson"], "name": "Wattson", "manufacturer": "wattson", "sw_version": __version__}
+        return {"identifiers": ["wattson"], "name": "Wattson", "manufacturer": "wattson", "sw_version": version.short()}
 
     def _sensor(self, uid: str, name: str, state_topic: str, component: str = "sensor", **extra) -> None:
         cfg = {

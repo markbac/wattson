@@ -26,3 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t wattson:ci .
+      - name: The image knows which commit it is
+        run: |
+          line=$(docker run --rm --entrypoint python wattson:ci -c 'from wattson import version; print(version.line())')
+          echo "$line"
+          [[ "$line" == *"(${GITHUB_SHA::7}), built 20"* ]]
