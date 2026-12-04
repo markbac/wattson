@@ -10,7 +10,7 @@ const tryOut = { solar: 4, sell: 15, move: 10, degrees: 1, battery: 10, flat: 25
 
 const CATS = {
   always_on: ["Always-on", "var(--c1)", "What the house never drops below: router, servers, standby, fridges idling."],
-  cooking: ["Cooking", "var(--c2)", "Ovens, hobs and other heating elements during the day."],
+  cooking: ["Cooking", "var(--c2)", "Ovens, hobs, microwaves and other heating elements during the day."],
   ev: ["Car charging", "var(--c3)", "Taken from the charger itself."],
   lighting: ["Lighting", "var(--c4)", "Lights Home Assistant says are on, at the wattage learned for each."],
   kettle: ["Kettle", "var(--c5)", "Short bursts of about 2.4 to 3 kW."],
@@ -386,8 +386,8 @@ function eventsCard(events) {
   const list = [...events].sort((a, b) => b.start.localeCompare(a.start));
   return h("section", { class: "card" }, h("h3", {}, "Switch-ons Wattson noticed"),
     h("p", { class: "says" }, list.length ? `${list.length} large loads came on.` : "No large loads were noticed."),
-    list.length ? table({ head: ["Time", "What", "Power", "For"], rows: list.map((e) => [clock(e.start), catName(e.category), watts(e.watts), `${num(e.minutes, e.minutes < 10 ? 1 : 0)} min`]) }) : null,
-    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"), h("p", {}, "Each is a jump in the whole-house reading that fits nothing already measured. The label is a best guess from its power, length and time of day. Only the latest 50 are kept for a day."))));
+    list.length ? table({ head: ["Time", "What", "Power", "For", "Used"], rows: list.map((e) => [clock(e.start), e.appliance ? `${catName(e.category)}: ${e.appliance}` : catName(e.category), watts(e.watts), `${num(e.minutes, e.minutes < 10 ? 1 : 0)} min`, `${num(e.kwh ?? (e.watts * e.minutes) / 60000, 2)} kWh`]) }) : null,
+    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"), h("p", {}, "Each is a jump in the whole-house reading that fits nothing already measured. The label is a best guess from its power, length and time of day. Ovens and hobs switch on and off as they cook, so a whole session is one line: its power is the average while the element was on. Only the latest 50 are kept for a day."))));
 }
 
 function heatCard(days) {

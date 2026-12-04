@@ -54,15 +54,17 @@ class Rules:
 
     min_step_w: float = 600
     ev_min_w: float = 5500
-    kettle_min_w: float = 2420
+    kettle_min_w: float = 2250
     kettle_max_w: float = 3400
-    kettle_min_s: float = 60
+    kettle_min_s: float = 20  # one cup takes well under a minute
     kettle_max_s: float = 300
     late_night_min_w: float = 2100
     late_night_min_s: float = 480
     late_night_hours: tuple[int, int] = (22, 1)  # local hours, wraps midnight
     cooking_min_w: float = 900
-    cooking_max_s: float = 1200
+    cooking_max_s: float = 1200  # for a load on its own; longer ones are more likely to be a dishwasher
+    cooking_gap_s: float = 240  # bursts closer together than this are one cooking session
+    cooking_burst_max_s: float = 5400  # longest single burst within a session
     cooking_hours: tuple[int, int] = (6, 23)
 
 

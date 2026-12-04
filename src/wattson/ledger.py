@@ -65,6 +65,32 @@ class State:
     lights: dict[str, dict] = field(default_factory=dict)  # entity -> name, watts and where those came from
 
 
+def _entries(events: list[Event]) -> list[dict]:
+    """What the day's list shows: the bursts of one cooking session are a single entry."""
+    groups: dict[tuple, list[Event]] = {}
+    for e in events:
+        if e.category is None and e.watts < 900:
+            continue
+        groups.setdefault(("session", e.session) if e.session else ("event", e.start), []).append(e)
+    out = []
+    for group in groups.values():
+        first, kwh = group[0], sum(e.kwh for e in group)
+        on = sum(e.seconds for e in group)
+        entry = {
+            "start": (first.session or first.start).isoformat(),
+            "minutes": round((group[-1].end - (first.session or first.start)).total_seconds() / 60, 1),
+            "watts": round(kwh * 3.6e6 / on) if on else round(first.watts),  # while it was on
+            "category": first.category or "unidentified",
+            "kwh": round(kwh, 3),
+        }
+        if first.appliance:
+            entry["appliance"] = first.appliance
+        if len(group) > 1:
+            entry["bursts"] = len(group)
+        out.append(entry)
+    return out
+
+
 def _hours(previous: datetime | None, at: datetime) -> float:
     """How long the reading at ``at`` stands for. Octopus skips about one in 30; the next one covers the gap."""
     gap = at - previous if previous else INTERVAL
@@ -120,7 +146,7 @@ class Ledger:
     def _archive(self, day: Day | None) -> None:
         if day is not None and all(h["day"] != day.day for h in self.history):
             day.slots = {}  # only needed while the price can still change
-            largest = sorted(day.events, key=lambda e: e["watts"] * e["minutes"])[-50:]
+            largest = sorted(day.events, key=lambda e: e.get("kwh", e["watts"] * e["minutes"] / 60000))[-50:]
             day.events = sorted(largest, key=lambda e: e["start"])
             self.history = (self.history + [asdict(day)])[-HISTORY_DAYS:]
             self._history_changed = True
@@ -132,8 +158,18 @@ class Ledger:
             days.append(self.state.yesterday)
         return days
 
-    def add(self, allocations: list[Allocation], events: list[Event], rates: Rates, amb: Ambient | None = None) -> int:
-        """Add allocations newer than ``last_ts``. Returns how many samples were added."""
+    def add(
+        self,
+        allocations: list[Allocation],
+        events: list[Event],
+        rates: Rates,
+        amb: Ambient | None = None,
+        relist_from: datetime | None = None,
+    ) -> int:
+        """Add allocations newer than ``last_ts``. Returns how many samples were added.
+
+        A cooking session grows from poll to poll, so listed events that began at or after ``relist_from`` are
+        replaced by what ``events`` says now. ``events`` must then hold everything since that time."""
         last = self.last_ts
         added = 0
         for a in allocations:
@@ -163,24 +199,21 @@ class Ledger:
             added += 1
 
         for e in events:
-            if e.category is None and e.watts < 900:
+            if e.category == "kettle" and (day := self._day(e.start.astimezone(self.tz).date())) is not None:
+                key = e.start.isoformat()
+                if key not in day.kettle_starts:
+                    day.kettle_starts.append(key)
+        if relist_from is not None:
+            for day in (self.state.yesterday, self.state.today):
+                if day is not None:
+                    day.events = [x for x in day.events if datetime.fromisoformat(x["start"]) < relist_from]
+        for entry in _entries(events):
+            start = datetime.fromisoformat(entry["start"])
+            if relist_from is not None and start < relist_from:
                 continue
-            day = self._day(e.start.astimezone(self.tz).date())
-            if day is None:
-                continue
-            key = e.start.isoformat()
-            if e.category == "kettle" and key not in day.kettle_starts:
-                day.kettle_starts.append(key)
-            if all(x["start"] != key for x in day.events):
-                day.events.append(
-                    {
-                        "start": key,
-                        "minutes": round(e.seconds / 60, 1),
-                        "watts": round(e.watts),
-                        "category": e.category or "unidentified",
-                    }
-                )
-                day.events = day.events[-EVENTS:]
+            day = self._day(start.astimezone(self.tz).date())
+            if day is not None and all(x["start"] != entry["start"] for x in day.events):
+                day.events = sorted(day.events + [entry], key=lambda x: x["start"])[-EVENTS:]
         return added
 
     @staticmethod

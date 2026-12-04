@@ -35,10 +35,51 @@ def test_oven_cycling_is_cooking_not_kettle():
     assert events and all(e.category == "cooking" for e in events)
 
 
-def test_lower_power_element_is_not_kettle():
-    s = signal([(300, 0), (120, 2350), (300, 0)])
-    events = classify(find_events(s, 600), Rules(), UTC)
-    assert events[0].category == "cooking"
+def kinds(segments, **kw):
+    events = classify(find_events(signal(segments, **kw), 600), Rules(), UTC)
+    return [(e.category, e.appliance) for e in events], events
+
+
+def test_one_cup_is_still_a_kettle():
+    for seconds, watts in ((40, 2480), (120, 2350)):
+        assert kinds([(300, 0), (seconds, watts), (300, 0)])[0] == [("kettle", None)]
+
+
+def test_oven_preheat_and_cycles_are_one_session():
+    segs = [(300, 0), (510, 2250)] + [(110, 0), (70, 2320)] * 6 + [(600, 0)]
+    found, events = kinds(segs)
+    assert found == [("cooking", "oven")] * 7
+    assert {e.session for e in events} == {events[0].start}
+
+
+def test_simmering_hob_is_one_session():
+    found, events = kinds([(300, 0)] + [(10, 1080), (30, 0)] * 30 + [(600, 0)])
+    assert found == [("cooking", "hob")] * 30
+    assert len({e.session for e in events}) == 1
+
+
+def test_microwave_runs():
+    assert kinds([(300, 0), (120, 1500), (600, 0)])[0] == [("cooking", "microwave")]
+    assert set(kinds([(300, 0), (150, 1750), (40, 0), (150, 1400), (40, 0), (50, 1400), (600, 0)])[0]) == {
+        ("cooking", "microwave")
+    }
+
+
+def test_kettle_boiled_while_the_oven_is_on():
+    cycle = [(110, 0), (70, 2200)]
+    found, _ = kinds([(300, 0), (400, 2200)] + cycle * 4 + [(100, 0), (180, 2650), (100, 0)] + cycle[1:] + cycle * 3)
+    assert found.count(("kettle", None)) == 1
+    assert found.count(("cooking", "oven")) == len(found) - 1
+
+
+def test_blips_and_long_single_loads_are_not_cooking():
+    assert kinds([(300, 0), (10, 1500), (600, 0)])[0] == [(None, None)]
+    assert kinds([(300, 0), (1800, 2200), (600, 0)])[0] == [(None, None)]
+
+
+def test_night_time_cycling_is_not_cooking():
+    segs = [(300, 0)] + [(60, 1200), (120, 0)] * 6
+    assert kinds(segs, start=datetime(2026, 1, 5, 2, 0, tzinfo=UTC))[0] == [(None, None)] * 6
 
 
 def test_ev_charge():
