@@ -14,7 +14,7 @@ from . import sun
 from .analytics import fit_line
 from .appliances import LOOK_BACK, ApplianceLog, summary
 from .config import Settings
-from .devices import DeviceStore, find, usage
+from .devices import DeviceStore, find, over_time, usage
 from .hastats import HAStats
 from .homeassistant import HomeAssistant
 from .ledger import Day
@@ -30,6 +30,7 @@ Insights = dict[str, tuple[float | str | None, dict]]
 
 GAS_G_PER_KWH = 183.0  # gCO2e from burning 1 kWh of natural gas (UK government factor)
 MODEL_DAYS = 365
+DEVICE_HISTORY = timedelta(days=400)
 MIN_MODEL_DAYS = 14
 WHOLE_YEAR = 330
 HEATING_OFF_KWH = 0.2  # gas in an hour below which the heating is off
@@ -601,9 +602,11 @@ class HouseInsights:
             return
         found = find(*self.stats.registries(), self.ha.states())
         if found:
-            self.stats.refresh([d["entity"] for d in found], now, timedelta(days=31))
-        prices = price_by_hour(list(self.meter.rows["electricity"].values())[-1600:], self.rates)
-        self.devices.set_found(found, usage(found, self.stats.means, prices, self.rates, now))
+            self.stats.refresh([d["entity"] for d in found], now, DEVICE_HISTORY)
+        prices = price_by_hour(list(self.meter.rows["electricity"].values())[-DEVICE_HISTORY.days * 48 :], self.rates)
+        means = self.stats.means
+        trend = over_time(found, means, prices, self.rates, now, self.rates.tz)
+        self.devices.set_found(found, usage(found, means, prices, self.rates, now), trend)
 
     def _refresh_runs(self, now: datetime) -> None:
         watched = {n: a for n, a in self.s.house.appliances.items() if a.state}

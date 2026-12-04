@@ -5,6 +5,7 @@ Everything is built here, on the polling thread, into plain data. The web server
 
 from __future__ import annotations
 
+import json
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from statistics import mean, median
@@ -25,6 +26,7 @@ from .ledger import Day
 from .meter import MeterDay
 from .tariff import Rates
 from .tariffwatch import TariffWatch, billed_prices
+from .timeline import Timeline
 
 HOUR = timedelta(hours=1)
 BATTERY_SIZES = [2.5 * i for i in range(1, 9)]  # kWh
@@ -284,6 +286,47 @@ def categories(days: list[Day], standing: bool = False) -> dict:
         "boils": sum(len(d.kettle_starts) for d in recent),
         "daily": [{"d": d.day, "kwh": {c: _r(v) for c, v in d.kwh.items()}} for d in recent],
     }
+
+
+def category_trend(days: list[Day], timeline: Timeline | None) -> dict[str, list[dict]]:
+    """kWh and pounds per category for every fully recorded day, and for every hour of the last week."""
+    return {
+        "days": [
+            {
+                "d": d.day,
+                "kwh": {c: _r(v, 3) for c, v in d.kwh.items()},
+                "gbp": {c: _r(d.pence.get(c, 0.0) / 100, 3) for c in d.kwh},
+            }
+            for d in days
+            if d.samples >= 0.9 * 8640
+        ],
+        "hours": [x for day in timeline.days()[-8:] for x in _hours(timeline.read(day))][-168:] if timeline else [],
+    }
+
+
+def _hours(raw: bytes | None) -> list[dict]:
+    """A day's five-minute steps as hours. An hour with much missing is left out."""
+    if not raw:
+        return []
+    rec, out = json.loads(raw), []
+    per = len(rec["n"]) // 24
+    for h in range(24):
+        steps = [i for i in range(h * per, (h + 1) * per) if rec["n"][i]]
+        prices = [p for p in rec["price"][h * 2 : h * 2 + 2] if p is not None]
+        if len(steps) < 0.75 * per or not prices:
+            continue
+        kwh, gbp = {}, {}
+        for c, w in rec["w"].items():
+            # Each step stands for its share of the hour, so a missing one doesn't look like a dip.
+            kwh[c] = _r(sum(w[i] for i in steps) / len(steps) / 1000, 4)
+            paid = sum(w[i] * _price(rec["price"], i * 48 // len(rec["n"]), prices) for i in steps)
+            gbp[c] = _r(paid / len(steps) / 100_000, 4)
+        out.append({"d": f"{rec['day']}T{h:02}", "kwh": kwh, "gbp": gbp})
+    return out
+
+
+def _price(prices: list[float | None], slot: int, spare: list[float]) -> float:
+    return spare[0] if prices[slot] is None else prices[slot]
 
 
 def lights(days: list[Day], known: dict[str, dict], full_p: float) -> list[dict]:
@@ -648,6 +691,7 @@ def history(
         "year_on_year": {"electricity": year_on_year(elec), "gas": year_on_year(gas)},
         "week": week_shape(elec),
         "categories": categories(ledger_days),
+        "category_trend": category_trend(ledger_days, h.timeline),
         "outlook": outlook or {},
         "lights": lights(ledger_days, known_lights or {}, h.rates.fallback.peak_p),
         "appliances": appliances(h),

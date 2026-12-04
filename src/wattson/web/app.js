@@ -3,7 +3,7 @@ import { bars, card, columns, dayStack, h, heatmap, hideTip, lines, scatter, seg
 // State
 
 const data = { live: null, history: null, days: [], devices: null };
-const ui = { tab: "overview", range: 30, day: null };
+const ui = { tab: "overview", range: 30, day: null, unit: "kwh", step: "days" };
 const tryOut = { solar: 4, sell: 15, move: 10, degrees: 1, battery: 10, flat: 25, milesPerKwh: 3.5, petrol: 140, mpg: 45 };
 
 // Words and numbers
@@ -103,6 +103,91 @@ function columnCard({ title, says, how, days, parts, fmt, axis, line, wide }) {
     keys: [...series, ...(extra ? [{ ...extra, line: true }] : [])],
     draw: columns({ labels: b.labels, series, line: extra, yFmt: axis, fmt, xTicks: b.xTicks, short: b.short, total: true }),
     numbers: numbersOf(b.weekly ? "Week" : "Day", b.labels, all, fmt),
+  });
+}
+
+/**
+ * A line for each thing's use over time. `items` are { name, color, days, hours }, the last two Maps from when to
+ * [kWh, pounds]. Anything missing is a gap, never zero.
+ */
+function trendCard({ title, items, how, empty }) {
+  const hourly = ui.step === "hours", k = ui.unit === "gbp" ? 1 : 0;
+  const choice = (key, options) => options.map(([v, name]) => h("button", { type: "button", "aria-pressed": String(ui[key] === v), onclick: () => { ui[key] = v; render(); } }, name));
+  const controls = h("div", { class: "row" },
+    h("div", { class: "pair", role: "group", "aria-label": "Energy or cost" }, choice("unit", [["kwh", "Energy"], ["gbp", "Cost"]])),
+    h("div", { class: "pair", role: "group", "aria-label": "Detail" }, choice("step", [["days", "Each day"], ["hours", "Last 7 days by hour"]])));
+  const times = items.flatMap((x) => [...x[ui.step].keys()]).sort();
+  const all = [];
+  if (times.length) {
+    const next = hourly ? (t) => new Date(Date.parse(`${t}:00:00Z`) + 36e5).toISOString().slice(0, 13) : (t) => addDays(t, 1);
+    for (let t = times[0]; t <= times.at(-1); t = next(t)) all.push(t);
+  }
+  const shown = !hourly && ui.range ? all.slice(-ui.range) : all;
+  const weekly = !hourly && shown.length > 100;
+  const groups = new Map();
+  for (const t of shown) {
+    const key = weekly ? addDays(t, -((asDate(t).getUTCDay() + 6) % 7)) : t;
+    groups.set(key, [...(groups.get(key) ?? []), t]);
+  }
+  const at = [...groups.keys()];
+  const series = items
+    .map((x) => ({ name: x.name, color: x.color, total: sum(shown.map((t) => x[ui.step].get(t)?.[k])), values: at.map((g) => avg(groups.get(g).map((t) => x[ui.step].get(t)?.[k]))) }))
+    .filter((x) => x.values.some((v) => v != null))
+    .sort((a, b) => b.total - a.total);
+  const hourName = (t) => `${longDay(t.slice(0, 10))}, ${t.slice(11)}:00`;
+  const labels = at.map((t) => (hourly ? hourName(t) : weekly ? `Week of ${longDay(t)}` : longDay(t)));
+  const short = at.map((t) => (hourly ? `${shortDay(t.slice(0, 10))} ${t.slice(11)}:00` : shortDay(t)));
+  const xTicks = hourly ? at.map((t, i) => ({ i, label: shortDay(t.slice(0, 10)) })).filter(({ i }) => at[i].endsWith("T00")) : ticks(short);
+  const small = (v) => (k ? gbp(v) : `${num(v, v < 10 ? 2 : 1)} kWh`);
+  const fmt = (v) => `${small(v)}${weekly ? " a day" : ""}`;
+  const ready = at.length > 1 && series.length;
+  const box = card({
+    wide: true,
+    title,
+    says: !ready ? null : `${k ? "Cost" : "Energy"} ${hourly ? "in each hour of the last week" : weekly ? "per day, averaged over each week" : "each day"}. ${series.length > 1 ? `${series[0].name} is the largest. Click a name to hide it and see the others closer.` : ""}`,
+    empty: ready ? null : hourly ? "This needs a couple of hours of readings." : empty,
+    keys: series.map((x) => ({ ...x, line: true })),
+    draw: ready ? lines({ labels, series, yFmt: k ? gbpAxis : (v) => num(v, v % 1 ? (v < 1 ? 2 : 1) : 0), fmt, xTicks, short, zero: true }) : null,
+    numbers: numbersOf(hourly ? "Hour" : weekly ? "Week" : "Day", labels, series, fmt),
+    how,
+  });
+  box.querySelector("h3").after(controls);
+  return box;
+}
+
+function categoryTrend() {
+  const T = data.history.category_trend ?? { days: [], hours: [] };
+  const maps = (rows) => {
+    const out = {};
+    // A category with nothing in a recorded day used nothing, but only once it exists.
+    for (const r of rows) {
+      for (const c of Object.keys(r.kwh)) out[c] ??= new Map();
+      for (const c of Object.keys(out)) out[c].set(r.d, [r.kwh[c] ?? 0, r.gbp[c] ?? 0]);
+    }
+    return out;
+  };
+  const days = maps(T.days), hrs = maps(T.hours);
+  const used = (m) => m && [...m.values()].some(([v]) => v > 0);
+  const cats = [...new Set([...Object.keys(days), ...Object.keys(hrs)])].filter((c) => used(days[c]) || used(hrs[c])).sort(byOrder);
+  return trendCard({
+    title: "Each category over time",
+    items: cats.map((c) => ({ name: catName(c), color: catColor(c), days: days[c] ?? new Map(), hours: hrs[c] ?? new Map() })),
+    empty: "This needs two full days recorded by Wattson.",
+    how: ["From Wattson's own record, split into categories as it happened. A gap means part of that time wasn't recorded.", "The buttons at the top choose how many days to show. Beyond about 100 days, each point is the average day of one week.", "A category starts when it was created, so moving a device into one makes Background or Always-on drop on that day."],
+  });
+}
+
+function deviceTrend() {
+  const T = data.devices?.trend ?? { days: {}, hours: {} };
+  const list = (data.devices?.devices ?? []).filter((d) => T.days[d.entity] || T.hours[d.entity]);
+  const map = (rows) => new Map((rows ?? []).map(([t, ...v]) => [t, v]));
+  const names = list.map((d) => d.called || (d.ups ? d.group : d.parent && d.label !== d.group ? `${d.group}: ${d.label}` : d.label));
+  return trendCard({
+    title: "Each device over time",
+    // Sixteen looks: eight colours, then the same ones dashed.
+    items: list.slice(0, 16).map((d, i) => ({ name: names.indexOf(names[i]) === i ? names[i] : `${names[i]} (${i + 1})`, color: i < 8 ? `var(--c${i + 1})` : `hatch-${i - 7}`, days: map(T.days[d.entity]), hours: map(T.hours[d.entity]) })),
+    empty: "This needs two full days of readings. Until then, look at the last 7 days by hour.",
+    how: ["From Home Assistant's hourly averages, which it keeps for good. Wattson reads up to 400 days. A gap means the device was offline or not yet added.", "Cost uses the price you paid in each hour. Before Octopus's records begin, it uses today's prices.", list.length > 16 && "Only the first sixteen devices are drawn. The others are in the chart of what each costs to run."].filter(Boolean),
   });
 }
 
@@ -371,6 +456,7 @@ function electricity() {
         numbers: () => ({ head: ["Category", "Used", "Cost", "A year at this rate"], rows: ranked.map((c) => [catName(c), kwh(cats.kwh[c]), gbp(cats.gbp[c]), gbp((cats.gbp[c] * 365) / cats.days, 0)]) }),
         how: ["Ranked by money, not energy, because the car's cheap kWh cost far less than the oven's full-price ones.", "Always-on and background never switch off, so small cuts there add up all year. Unidentified is real use that matched no pattern."],
       }),
+      categoryTrend(),
       card({
         title: "A typical day",
         says: "Average power through the day over the last eight weeks, car left out.",
@@ -679,7 +765,9 @@ function devicesTab() {
     intro("Every plug, socket and appliance in Home Assistant that measures its own power. Say what each one is and choose its category, and Wattson takes it out of the guesswork and counts it exactly."),
     about("devices"),
     !list.length ? h("p", { class: "empty" }, "None found. A device appears here once Home Assistant has a power sensor for it, in W or kW.") : null,
+    list.length ? rangeRow() : null,
     grid(
+      list.length ? deviceTrend() : null,
       ...[...groups.values()].map(deviceCard),
       costed.length ? card({
         wide: true,

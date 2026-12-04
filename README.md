@@ -128,9 +128,9 @@ Open `http://<your server>:8094`. With `network_mode: host` (the default in `com
 |---|---|
 | Overview | The projected bill, what is on now, and the findings worth acting on, put into words |
 | Day by day | Any day in five-minute steps by category, with the price paid and the large loads noticed |
-| Electricity | Use and price by day, a heatmap of when, cost by category, weekday against weekend, always-on load |
+| Electricity | Use and price by day, a heatmap of when, cost by category, each category over time, weekday against weekend, always-on load |
 | Appliances and lights | What each smart light costs, and each run of appliances that report to Home Assistant |
-| Devices | Every plug, socket and appliance that measures its own power: name it, choose its category, see what it costs |
+| Devices | Every plug, socket and appliance that measures its own power: name it, choose its category, see what it costs and how its use changes over time |
 | Gas and heating | Gas against the weather, when the boiler runs, and how each room holds its heat |
 | Car | What charging costs and when, and the cost per mile against petrol |
 | Bill | How this bill is adding up, and each month for a year or more |
@@ -148,6 +148,8 @@ To show it inside Home Assistant, add a **Webpage** dashboard with that address.
 The Devices tab lists every device with a power sensor (W or kW) in Home Assistant. Each socket of a power strip is listed on its own if it has its own sensor. Choose a category, or make a new one, and from the next reading Wattson counts that device exactly and takes it out of the guesswork. New categories get their own sensors in Home Assistant. Choices are kept in `data/devices.json` and win over `known_loads`.
 
 For a strip, use the sockets or the whole strip, not both, or they would be counted twice. Days already recorded don't change.
+
+The chart of each device over time comes from Home Assistant's long-term statistics, up to 400 days back, so it needs a sensor with a `state_class`. Home Assistant gets sensors per category only, not per device.
 
 Saving works when the page is opened by IP address, `localhost` or a `.local` name. If you open it by another name, list that name under `dashboard.names`. This stops other websites from changing things through your browser.
 
