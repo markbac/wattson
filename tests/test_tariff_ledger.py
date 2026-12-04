@@ -48,6 +48,31 @@ def test_ledger_accumulates_once_and_rolls_day(tmp_path):
     assert again.state.yesterday.kwh["ev"] == pytest.approx(3.6)
 
 
+def test_skipped_readings_are_covered_by_the_next_one(tmp_path):
+    rates = Rates(Tariff(), UTC)
+    t = datetime(2026, 1, 6, 12, 0, tzinfo=UTC)
+    full = [Allocation(t + timedelta(seconds=10 * i), 3600, {"ev": 3600}) for i in range(361)]
+    gappy = [a for i, a in enumerate(full) if i % 30 != 7]
+    ledger = Ledger(tmp_path / "s.json", UTC)
+    # The gap can also fall between two polls, with a restart in between.
+    ledger.add(gappy[:7], [], rates)
+    ledger.save()
+    ledger = Ledger(tmp_path / "s.json", UTC)
+    ledger.add(gappy[7:], [], rates)
+    day = ledger.state.today
+    assert day.kwh["ev"] == pytest.approx(3.61)
+    assert day.pence["ev"] == pytest.approx(3.61 * 35.85)
+    assert sum(day.hourly_kwh) == pytest.approx(3.61)
+
+
+def test_long_gaps_are_not_filled(tmp_path):
+    ledger = Ledger(tmp_path / "s.json", UTC)
+    t = datetime(2026, 1, 6, 12, 0, tzinfo=UTC)
+    for at in (t, t + timedelta(minutes=30)):
+        ledger.add([Allocation(at, 3600, {"ev": 3600})], [], Rates(Tariff(), UTC))
+    assert ledger.state.today.kwh["ev"] == pytest.approx(0.02)
+
+
 def test_kettle_counted_once(tmp_path):
     ledger = Ledger(tmp_path / "s.json", UTC)
     t = datetime(2026, 1, 6, 7, 0, tzinfo=UTC)

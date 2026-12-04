@@ -11,7 +11,8 @@ from .ambient import Ambient
 from .models import Allocation, Event
 from .tariff import Rates, half_hour
 
-SAMPLE_HOURS = 10 / 3600
+INTERVAL = timedelta(seconds=10)
+MAX_GAP = timedelta(minutes=1)  # longer gaps are missing data, not a few skipped readings
 HISTORY_DAYS = 800
 EVENTS = 300  # kept for a day; the largest 50 once it is archived
 
@@ -62,6 +63,12 @@ class State:
     light_steps: list[dict] = field(default_factory=list)  # recent switchings: entities changed, meter step
     smart_slots: list[str] = field(default_factory=list)  # half hours the car charged with Octopus in control
     lights: dict[str, dict] = field(default_factory=dict)  # entity -> name, watts and where those came from
+
+
+def _hours(previous: datetime | None, at: datetime) -> float:
+    """How long the reading at ``at`` stands for. Octopus skips about one in 30; the next one covers the gap."""
+    gap = at - previous if previous else INTERVAL
+    return (gap if gap <= MAX_GAP else INTERVAL) / timedelta(hours=1)
 
 
 class Ledger:
@@ -132,6 +139,8 @@ class Ledger:
         for a in allocations:
             if last and a.at <= last:
                 continue
+            hours = _hours(last, a.at)
+            last = a.at
             self.state.last_ts = a.at.isoformat()
             day = self._day(a.at.astimezone(self.tz).date())
             if day is None:
@@ -140,17 +149,17 @@ class Ledger:
                 half_hour(a.at).isoformat(), {"p": rates.pence(a.at), "peak": not rates.is_offpeak(a.at), "kwh": {}}
             )
             for cat, w in a.parts.items():
-                kwh = w / 1000 * SAMPLE_HOURS
+                kwh = w / 1000 * hours
                 day.kwh[cat] = day.kwh.get(cat, 0.0) + kwh
                 day.pence[cat] = day.pence.get(cat, 0.0) + kwh * slot["p"]
                 slot["kwh"][cat] = slot["kwh"].get(cat, 0.0) + kwh
                 if slot["peak"]:
                     self._add_peak(day, cat, kwh)
-            total_kwh = a.total / 1000 * SAMPLE_HOURS
+            total_kwh = a.total / 1000 * hours
             day.samples += 1
             day.hourly_kwh[a.at.astimezone(self.tz).hour] += total_kwh
             if amb is not None:
-                self._add_ambient(day, a.at, total_kwh, amb)
+                self._add_ambient(day, a.at, hours, total_kwh, amb)
             added += 1
 
         for e in events:
@@ -192,7 +201,7 @@ class Ledger:
                         self._add_peak(day, cat, kwh if peak else -kwh)
                 slot["p"], slot["peak"] = p, peak
 
-    def _add_ambient(self, day: Day, t: datetime, kwh: float, amb: Ambient) -> None:
+    def _add_ambient(self, day: Day, t: datetime, hours: float, kwh: float, amb: Ambient) -> None:
         temp = amb.temp(t)
         if temp is not None:
             day.temp_sum += temp
@@ -201,7 +210,7 @@ class Ledger:
             day.temp_max = temp if day.temp_max is None else max(day.temp_max, temp)
             day.deficit_sum += max(0.0, amb.heating_base_c - temp)
         if amb.dark(t):
-            day.dark_hours += SAMPLE_HOURS
+            day.dark_hours += hours
             day.dark_kwh += kwh
         if day.daylight_hours is None and (times := amb.sun_times(date.fromisoformat(day.day))):
             rise, set_, hours = times
