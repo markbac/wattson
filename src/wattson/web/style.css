@@ -110,6 +110,8 @@ nav button[aria-selected="true"] { color: var(--ink); font-weight: 600; border-b
 main:focus-visible { outline: none; }
 
 main { padding-block: 20px 60px; }
+#about { padding: 0 16px 28px; text-align: center; font-size: 13px; color: var(--muted); }
+#about a { color: inherit; }
 .intro { max-width: 72ch; margin: 0 0 18px; color: var(--ink-2); }
 h2 { font-size: 17px; margin: 30px 0 12px; }
 h2:first-child { margin-top: 0; }

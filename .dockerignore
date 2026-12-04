@@ -2,7 +2,11 @@
 config.yaml
 data/
 .venv/
-.git/
+# Only what names the checked-out commit, never .git/config.
+.git/*
+!.git/HEAD
+!.git/refs
+!.git/packed-refs
 .github/
 tests/
 **/__pycache__/

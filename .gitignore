@@ -9,4 +9,5 @@ __pycache__/
 .ruff_cache/
 *.egg-info/
 build/
+src/wattson/_build.json
 dist/

@@ -1093,7 +1093,19 @@ async function refresh() {
   }
 }
 
+async function showAbout() {
+  const a = await get("about").catch(() => null);
+  if (!a) return;
+  const built = a.built && clock(a.built, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  document.getElementById("about").replaceChildren(
+    `Wattson ${a.version}`,
+    ...(a.commit ? [" · ", h("a", { href: a.url, target: "_blank", rel: "noopener noreferrer" }, a.commit)] : []),
+    ...(built ? [` · built ${built}`] : []),
+  );
+}
+
 drawTabs();
 route();
 refresh();
+showAbout();
 setInterval(refresh, 60_000);
