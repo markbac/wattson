@@ -82,6 +82,32 @@ def test_kettle_counted_once(tmp_path):
     assert len(ledger.state.today.kettle_starts) == 1
 
 
+def test_cooking_session_is_one_growing_entry(tmp_path):
+    ledger = Ledger(tmp_path / "s.json", UTC)
+    rates = Rates(Tariff(), UTC)
+    t = datetime(2026, 1, 6, 12, 0, tzinfo=UTC)
+    boil = Event(t - timedelta(hours=3), t - timedelta(hours=3) + timedelta(minutes=2), 2500, "kettle")
+    bursts = [
+        Event(t + timedelta(minutes=3 * i), t + timedelta(minutes=3 * i + 1), 2300, "cooking", "oven", t)
+        for i in range(6)
+    ]
+    # The first burst was taken for a single load before the rest of the session was seen.
+    ledger.add([], [boil, Event(bursts[0].start, bursts[0].end, 2300, "cooking")], rates)
+    for seen in (3, 6, 6):
+        ledger.add([], bursts[:seen], rates, relist_from=t - timedelta(hours=1))
+    kettle, oven = ledger.state.today.events
+    assert kettle["category"] == "kettle"  # before relist_from, so left alone
+    assert oven == {
+        "start": t.isoformat(),
+        "minutes": 16.0,
+        "watts": 2300,
+        "category": "cooking",
+        "kwh": 0.23,
+        "appliance": "oven",
+        "bursts": 6,
+    }
+
+
 def test_old_events_never_roll_the_day_back(tmp_path):
     ledger = Ledger(tmp_path / "s.json", UTC)
     rates = Rates(Tariff(), UTC)

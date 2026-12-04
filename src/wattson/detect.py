@@ -49,6 +49,7 @@ def _in_hours(hour: int, span: tuple[int, int]) -> bool:
 def classify(events: list[Event], rules: Rules, tz: tzinfo) -> list[Event]:
     """Set ``category`` on each event. Unmatched events keep ``None`` and fall into 'unidentified'."""
     rhythmic = _rhythmic(events)
+    kitchen: list[Event] = []
     for e in events:
         hour = e.start.astimezone(tz).hour
         w, s = e.watts, e.seconds
@@ -56,14 +57,70 @@ def classify(events: list[Event], rules: Rules, tz: tzinfo) -> list[Event]:
             e.category = "ev"
         elif w >= rules.late_night_min_w and s >= rules.late_night_min_s and _in_hours(hour, rules.late_night_hours):
             e.category = "late_night"
-        elif rules.kettle_min_w <= w < rules.kettle_max_w and rules.kettle_min_s <= s <= rules.kettle_max_s:
-            # Oven and hob elements cycle on a thermostat rhythm; a kettle boils once.
-            e.category = "cooking" if id(e) in rhythmic else "kettle"
-        elif w >= rules.cooking_min_w and s <= rules.cooking_max_s and _in_hours(hour, rules.cooking_hours):
-            e.category = "cooking"
+        elif s <= rules.cooking_burst_max_s:
+            kitchen.append(e)
+    for group in _groups(kitchen, rules.cooking_gap_s):
+        # A kettle boiled while something cooks: the right size and length, and not part of a rhythm.
+        boils = [e for e in group if 2400 <= e.watts <= 2700 and 60 <= e.seconds <= rules.kettle_max_s]
+        boils = [e for e in boils if id(e) not in rhythmic]
+        cooking = [e for e in group if all(e is not b for b in boils)]
+        if _is_session(cooking) and _in_hours(cooking[0].start.astimezone(tz).hour, rules.cooking_hours):
+            appliance = _appliance(cooking, rhythmic)
+            for e in cooking:
+                e.category, e.appliance, e.session = "cooking", appliance, cooking[0].start
+            for e in boils:
+                e.category = "kettle"
         else:
-            e.category = None
+            for e in group:
+                _classify_alone(e, rules, tz)
     return events
+
+
+def _classify_alone(e: Event, rules: Rules, tz: tzinfo) -> None:
+    w, s = e.watts, e.seconds
+    if rules.kettle_min_w <= w < rules.kettle_max_w and rules.kettle_min_s <= s <= rules.kettle_max_s:
+        e.category = "kettle"
+    elif (
+        w >= rules.cooking_min_w
+        and 30 <= s <= rules.cooking_max_s  # a blip is a motor starting, not a meal
+        and _in_hours(e.start.astimezone(tz).hour, rules.cooking_hours)
+    ):
+        e.category = "cooking"
+        e.appliance = "microwave" if _like_microwave(e) else None
+
+
+def _groups(events: Sequence[Event], max_gap_s: float) -> list[list[Event]]:
+    """Runs of events with no more than ``max_gap_s`` between one ending and the next starting."""
+    out: list[list[Event]] = []
+    for e in sorted(events, key=lambda e: e.start):
+        if out and (e.start - out[-1][-1].end).total_seconds() <= max_gap_s:
+            out[-1].append(e)
+        else:
+            out.append([e])
+    return out
+
+
+def _is_session(events: Sequence[Event]) -> bool:
+    """An oven or hob switches its element on and off for as long as it is in use."""
+    return len(events) >= 3 and (events[-1].end - events[0].start).total_seconds() >= 300
+
+
+def _like_microwave(e: Event) -> bool:
+    return 1000 <= e.watts <= 2000 and 30 <= e.seconds <= 360
+
+
+def _appliance(events: Sequence[Event], rhythmic: set[int]) -> str | None:
+    """What a cooking session most looks like. None when it could be several things."""
+    oven = sum(1 for e in events if id(e) in rhythmic and 2000 <= e.watts <= 2700 and 40 <= e.seconds <= 200) >= 3
+    # Induction hobs simmer in pulses of a few seconds. More than one ring draws more than an oven does.
+    hob = sum(1 for e in events if e.seconds <= 20) >= 4 or any(e.watts > 2900 and e.seconds >= 60 for e in events)
+    if oven or hob:
+        return "oven and hob" if oven and hob else "oven" if oven else "hob"
+    # Microwaves run for a couple of minutes at a time, perhaps a few times over.
+    brief = all(e.seconds <= 360 and e.watts <= 2000 for e in events)
+    if brief and len(events) <= 5 and sum(map(_like_microwave, events)) >= len(events) - 1:
+        return "microwave"
+    return None
 
 
 def _rhythmic(events: Sequence[Event], min_chain: int = 3, max_gap_s: float = 300, tol_w: float = 150) -> set[int]:

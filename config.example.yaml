@@ -87,7 +87,7 @@ tariff:
 
 # Event classification thresholds (watts, seconds, local hours).
 # rules:
-#   kettle_min_w: 2420
+#   kettle_min_w: 2250
 #   kettle_max_w: 3400
 #   ev_min_w: 5500
 #   late_night_hours: [22, 1]

@@ -30,6 +30,7 @@ from .web import Dashboard
 log = logging.getLogger("wattson")
 
 BUFFER = timedelta(hours=12)  # readings kept in memory so long loads are seen whole
+RELIST_MARGIN = timedelta(hours=2)  # events this close to the start of the buffer may be cut short
 OVERLAP = timedelta(minutes=15)  # re-fetch this much in case late readings arrive
 
 
@@ -147,7 +148,8 @@ def cycle(
     # Only finalise samples old enough to have context on both sides.
     final = [a for a in allocations if a.at <= settle]
     final_events = [e for e in events if e.end <= settle]
-    added = ledger.add(final, final_events, rates, amb)
+    # The start of the window may cut a session short, so what was listed back then stays as it is.
+    added = ledger.add(final, final_events, rates, amb, relist_from=start + RELIST_MARGIN)
     ledger.reprice(rates)
     if timeline is not None:
         # Days with no record yet take everything still in memory, so the first one doesn't start empty.

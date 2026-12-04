@@ -22,6 +22,8 @@ class Event:
     end: datetime
     watts: float  # median step above the pre-event level
     category: str | None = None
+    appliance: str | None = None  # best guess, for cooking: oven, hob, oven and hob, microwave
+    session: datetime | None = None  # when the cooking session this burst belongs to began
 
     @property
     def seconds(self) -> float:
