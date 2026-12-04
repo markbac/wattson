@@ -66,8 +66,16 @@ def classify(events: list[Event], rules: Rules, tz: tzinfo) -> list[Event]:
         cooking = [e for e in group if all(e is not b for b in boils)]
         if _is_session(cooking) and _in_hours(cooking[0].start.astimezone(tz).hour, rules.cooking_hours):
             appliance = _appliance(cooking, rhythmic)
-            for e in cooking:
-                e.category, e.appliance, e.session = "cooking", appliance, cooking[0].start
+            cycling = [] if appliance else _cycling_heater(cooking, rhythmic)
+            for e in cycling:
+                e.session = cycling[0].start  # one entry in the list, but not a category we can name
+            rest = [e for e in cooking if all(e is not c for c in cycling)]
+            if cycling:
+                for e in rest:
+                    _classify_alone(e, rules, tz)
+            else:
+                for e in rest:
+                    e.category, e.appliance, e.session = "cooking", appliance, cooking[0].start
             for e in boils:
                 e.category = "kettle"
         else:
@@ -121,6 +129,14 @@ def _appliance(events: Sequence[Event], rhythmic: set[int]) -> str | None:
     if brief and len(events) <= 5 and sum(map(_like_microwave, events)) >= len(events) - 1:
         return "microwave"
     return None
+
+
+def _cycling_heater(events: Sequence[Event], rhythmic: set[int]) -> list[Event]:
+    """The bursts of something of about 1.1 kW holding a temperature: under a minute or so on, the same off,
+    many times over. Too small for an oven, too regular for a microwave. Empty if that is not what this is."""
+    size = [e for e in events if 950 <= e.watts <= 1250]
+    pulses = [e for e in size if id(e) in rhythmic and 20 <= e.seconds <= 90]
+    return size if len(pulses) >= 4 and len(size) > len(events) / 2 else []
 
 
 def _rhythmic(events: Sequence[Event], min_chain: int = 3, max_gap_s: float = 300, tol_w: float = 150) -> set[int]:

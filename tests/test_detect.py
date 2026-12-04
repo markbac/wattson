@@ -104,3 +104,17 @@ def test_gap_in_readings_ends_event():
     s = signal([(120, 0), (60, 2500)]) + signal([(60, 2500), (120, 0)], start=T0 + timedelta(minutes=10))
     events = find_events(s, 600)
     assert all(e.seconds <= 90 for e in events)
+
+
+def test_small_heater_holding_a_temperature_is_not_cooking():
+    # About 1.1 kW for a few minutes, then 50 s on and 50 s off: too small for an oven, too regular for a microwave.
+    found, events = kinds([(300, 0), (240, 1100)] + [(50, 0), (50, 1100)] * 8 + [(600, 0)])
+    assert found == [(None, None)] * 9
+    assert {e.session for e in events} == {events[0].start}  # still one entry in the list
+
+
+def test_kettle_boiled_while_the_small_heater_is_on():
+    cycles = [(50, 0), (50, 1100)] * 5
+    found, _ = kinds([(300, 0), *cycles, (50, 0), (100, 2500), *cycles, (600, 0)])
+    assert found.count(("kettle", None)) == 1
+    assert found.count((None, None)) == len(found) - 1 == 10
