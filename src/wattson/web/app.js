@@ -694,7 +694,8 @@ function devicesTab() {
       h("div", { class: "prose" },
         h("p", {}, "A device with a category is measured, so Wattson subtracts it before working out the rest. That makes the other categories more accurate too: most of what you separate here comes out of Background and Always-on."),
         h("p", {}, "Changes count from the next reading, within about five minutes. Days already recorded stay as they were. Each category you add also gets its own power, energy and cost sensors in Home Assistant."),
-        h("p", {}, "For a power strip, give each socket its own category, or the whole strip one, but not both: its total already includes the sockets. A device left as Not separated is still in your bill, just not shown on its own."))),
+        h("p", {}, "For a power strip, give each socket its own category, or the whole strip one, but not both: its total already includes the sockets. A device left as Not separated is still in your bill, just not shown on its own."),
+        h("p", {}, "A UPS counts everything plugged into it. If one of those things also has its own smart plug, give only one of them a category, or it is counted twice."))),
   ];
 }
 
@@ -745,7 +746,7 @@ function deviceRow(d, whole) {
   const now = d.watts == null ? "Offline" : `${watts(d.watts)} now`;
   const used = d.used ? `${kwh(d.used.kwh)} and ${gbp(d.used.gbp)} in ${d.used.days >= 29 ? "30 days" : d.used.days >= 1 ? `${num(d.used.days)} day${Math.round(d.used.days) === 1 ? "" : "s"}` : "under a day"}` : "No history yet";
   return h("div", { class: "device" },
-    h("div", { class: "what" }, h("b", {}, whole ? `${d.label}: the whole strip` : d.label), h("p", {}, `${now}. ${used}.${d.from_config ? " Set in config.yaml." : ""}`)),
+    h("div", { class: "what" }, h("b", {}, whole ? `${d.label}: the whole strip` : d.label), h("p", {}, `${now}. ${used}.${d.from_config ? " Set in config.yaml." : ""}${d.full_w ? ` The UPS reports how loaded it is, as a share of its ${num(d.full_w)} W rating, so this goes up in steps of about ${num(d.full_w / 100)} W.` : ""}`)),
     h("label", {}, whole ? "What it's for" : "What it is", name), h("label", {}, "Category", pick), adding, status);
 }
 

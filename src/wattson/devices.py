@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import quantiles
 
-from .config import KnownLoad
+from .config import KnownLoad, watts_each
 from .tariff import Rates
 
 HOUR = timedelta(hours=1)
@@ -52,17 +52,20 @@ def find(entities: list[dict], devices: list[dict], areas: list[dict], states: l
         s = state.get(e["entity_id"])
         attrs = (s or {}).get("attributes") or {}
         unit = attrs.get("unit_of_measurement")
-        if not s or not e["entity_id"].startswith("sensor.") or attrs.get("device_class") != "power":
+        ups = _ups(e, entities, state)
+        if not s or not e["entity_id"].startswith("sensor.") or (attrs.get("device_class") != "power" and not ups):
             continue
-        if unit not in ("W", "kW") or e.get("platform") in NOT_DEVICES or _ours(e):
+        if (unit not in ("W", "kW") and not ups) or e.get("platform") in NOT_DEVICES or _ours(e) or _rating(e):
             continue
         d = by_id.get(e.get("device_id") or "") or {}
         parent = by_id.get(d.get("via_device_id") or "")
         # A socket can be a device of its own that hangs off the strip. A hub or bridge doesn't count as one.
         strip = parent if parent and _measures(parent["id"], entities, state) or _is_strip(parent) else None
         name = _name(d) or attrs.get("friendly_name") or e["entity_id"]
+        if ups and name.lower() == "ups":
+            name = "UPS"
         try:
-            watts = float(s["state"]) * (1000 if unit == "kW" else 1)
+            watts = float(s["state"]) * (watts_each(unit, ups and ups["full_w"]) or 0)
         except ValueError:
             watts = None
         out.append(
@@ -72,14 +75,45 @@ def find(entities: list[dict], devices: list[dict], areas: list[dict], states: l
                 "parent": strip["id"] if strip else None,
                 "group": _name(strip) if strip else name,
                 "name": name,
-                "label": SUFFIX.sub("", str(attrs.get("friendly_name") or name).strip()),
+                "label": "Everything plugged into it"
+                if ups
+                else SUFFIX.sub("", str(attrs.get("friendly_name") or name).strip()),
                 "model": " ".join(x for x in (d.get("manufacturer"), d.get("model")) if x),
                 "area": area.get(d.get("area_id") or (strip or {}).get("area_id") or ""),
                 "unit": unit,
                 "watts": None if watts is None else round(watts, 1),
+                **({"full_w": ups["full_w"], "ups": {k: ups[k] for k in ("status", "runtime")}} if ups else {}),
             }
         )
     return sorted(out, key=lambda x: (x["group"].lower(), x["parent"] is not None, x["label"].lower()))
+
+
+def _rating(e: dict) -> bool:
+    """What a UPS is rated for, which is a number of watts but not anything using them."""
+    return e.get("platform") == "nut" and ".nominal" in str(e.get("unique_id", ""))
+
+
+def _ups(e: dict, entities: list[dict], state: dict) -> dict | None:
+    """A UPS that reports its load only as a share of what it is rated for, with the rating to turn that into watts.
+    One that reports real watts is found like any other device, so this one is left out."""
+    if e.get("platform") != "nut" or not str(e.get("unique_id", "")).endswith("_ups.load") or not e.get("device_id"):
+        return None
+    if ((state.get(e["entity_id"]) or {}).get("attributes") or {}).get("unit_of_measurement") != "%":
+        return None
+    same = {
+        str(x.get("unique_id", "")).rsplit("_", 1)[-1]: x["entity_id"]
+        for x in entities
+        if x.get("device_id") == e["device_id"] and x.get("platform") == "nut"
+    }
+    if "ups.realpower" in same:
+        return None
+    try:
+        full = float((state.get(same.get("ups.realpower.nominal", "")) or {})["state"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if full <= 0:
+        return None
+    return {"full_w": full, "status": same.get("ups.status"), "runtime": same.get("battery.runtime")}
 
 
 def _name(d: dict | None) -> str:
@@ -112,7 +146,7 @@ def usage(
     """What each device used over the last 30 days, from Home Assistant's hourly averages."""
     out = {}
     for d in found:
-        scale = 1.0 if d["unit"] == "kW" else 0.001
+        scale = (watts_each(d["unit"], d.get("full_w")) or 0) / 1000
         hours = {t: v * scale for t, v in means.get(d["entity"], {}).items() if t > now - timedelta(days=30)}
         if not hours:
             continue
@@ -150,9 +184,23 @@ class DeviceStore:
     def loads(self) -> list[KnownLoad]:
         """Every device with a category, for the breakdown."""
         with self._lock:
+            found = {d["entity"]: d for d in self._found}
             out = [k for e, k in self._base.items() if e not in self._chosen]
-            out += [KnownLoad(e, c["category"], c["unit"]) for e, c in self._chosen.items() if c["category"]]
+            for e, c in self._chosen.items():
+                if c["category"]:
+                    # The rating as Home Assistant has it now, else as it was when chosen.
+                    full = (found.get(e) or {}).get("full_w") or c.get("full_w")
+                    out.append(KnownLoad(e, c["category"], c["unit"], full))
             return out
+
+    def upses(self) -> list[dict]:
+        """Each UPS: its name, and the entities that say whether it is on battery and for how long it can last."""
+        with self._lock:
+            return [
+                {"name": (self._chosen.get(d["entity"]) or {}).get("name") or d["group"], **d["ups"]}
+                for d in self._found
+                if d.get("ups") and d["ups"].get("status")
+            ]
 
     def labels(self) -> dict[str, str]:
         with self._lock:
@@ -205,6 +253,7 @@ class DeviceStore:
                 "category": category,
                 "name": _text(change.get("name")),
                 "unit": device["unit"],
+                **({"full_w": device["full_w"]} if device.get("full_w") else {}),
             }
             self._save()
 

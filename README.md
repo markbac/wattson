@@ -173,8 +173,13 @@ Set `alerts.notify` in `config.yaml` to a Home Assistant notify service, such as
 | `weekly` | Last week's cost, once both fuels are settled, usually on Tuesday or Wednesday |
 | `price` | Your prices change, the day before if Home Assistant knows |
 | `backup` | Backups fail, or stop reaching the other machine |
+| `power` | A UPS has been on battery for a minute, with how long it can last, and when the power is back. Cuts in the night are reported in the morning |
 
 Nothing goes out in the quiet hours; what still matters is sent after them. List the kinds you don't want under `off`.
+
+### UPS
+
+A UPS added to Home Assistant with the Network UPS Tools integration appears on the **Devices** tab, so what is plugged into it can have a category. Most small UPSes report only how loaded they are, as a percentage, so Wattson multiplies that by the UPS's rating. Turn on the integration's *Nominal real power* sensor, which is off by default, or the UPS won't appear. Turn on *Battery runtime* too, and power-cut messages say how long the battery can last.
 
 ### Backups
 
