@@ -181,6 +181,8 @@ def cycle(
         insights.update(price)
         if phone is not None:
             alerts.cheap_now(phone, price, s.tariff, now)
+            if devices is not None:
+                power_cuts(phone, ha, devices.upses(), now)
         pub.publish_insights(insights)
         if web is not None:
             as_of = allocations[-1].at if allocations else settle
@@ -190,6 +192,22 @@ def cycle(
     ledger.save()
     log.info("Added %d readings up to %s; %d events in window", added, settle.isoformat(), len(events))
     return lag
+
+
+def power_cuts(phone: alerts.Alerts, ha: HomeAssistant, upses: list[dict], now: datetime) -> None:
+    """Look at what each UPS did since the last poll, so a cut between polls isn't missed."""
+    for u in upses:
+        checked = phone.memo(f"power {u['status']}").get("checked")
+        start = now - timedelta(minutes=10)
+        if checked:
+            start = max(datetime.fromisoformat(checked), now - timedelta(days=1))
+        ids = [x for x in (u["status"], u["runtime"]) if x]
+        try:
+            seen = ha.raw_history(ids, start, now)
+        except Exception as e:  # noqa: BLE001 - next poll looks back to the same point
+            log.warning("Could not read the UPS: %s", type(e).__name__)
+            continue
+        alerts.power_cut(phone, u, seen.get(u["status"], []), seen.get(u["runtime"] or "", []), now)
 
 
 def smart_charging(

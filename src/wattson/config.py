@@ -20,7 +20,16 @@ class KnownLoad:
 
     entity_id: str
     category: str
-    unit: str = "W"  # "W" or "kW"
+    unit: str = "W"  # "W", "kW", or "%" of ``full_w`` for a UPS that reports only its load
+    full_w: float | None = None
+
+
+def watts_each(unit: str, full_w: float | None = None) -> float | None:
+    """How many watts one of ``unit`` is, or None if it can't be turned into watts."""
+    u = unit.lower()
+    if u == "%":
+        return full_w / 100 if full_w else None
+    return {"w": 1.0, "kw": 1000.0}.get(u)
 
 
 @dataclass(slots=True)
@@ -108,7 +117,8 @@ class AlertConfig:
 
     notify: str | None = None  # such as notify.mobile_app_my_phone
     quiet: list[str] = field(default_factory=lambda: ["22:00", "07:30"])  # nothing is sent between these
-    off: list[str] = field(default_factory=list)  # kinds not wanted: cheap, base_load, cold, weekly, price, backup
+    # Kinds not wanted: cheap, base_load, cold, weekly, price, backup, power
+    off: list[str] = field(default_factory=list)
     link: str | None = None  # opened by tapping a message
 
     def __post_init__(self) -> None:

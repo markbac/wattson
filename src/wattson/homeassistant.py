@@ -9,7 +9,7 @@ from fnmatch import fnmatch
 import httpx
 
 from .allocate import StepSeries
-from .config import KnownLoad, SwitchedLoad
+from .config import KnownLoad, SwitchedLoad, watts_each
 from .switches import Changes
 
 log = logging.getLogger(__name__)
@@ -65,7 +65,10 @@ class HomeAssistant:
             if hist is None:
                 log.warning("No history for %s", load.entity_id)
                 continue
-            scale = 1000.0 if load.unit.lower() == "kw" else 1.0
+            scale = watts_each(load.unit, load.full_w)
+            if scale is None:
+                log.warning("%s isn't in watts", load.entity_id)
+                continue
             pts = []
             for t, state in hist:
                 try:

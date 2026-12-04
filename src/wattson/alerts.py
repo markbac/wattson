@@ -15,7 +15,8 @@ from .meter import MeterDay
 from .tariffwatch import in_usual_hours
 
 log = logging.getLogger(__name__)
-KINDS = ("cheap", "base_load", "cold", "weekly", "price", "backup")
+KINDS = ("cheap", "base_load", "cold", "weekly", "price", "backup", "power")
+CUT = timedelta(minutes=1)  # shorter is the UPS riding out a wobble in the mains
 Send = Callable[[str, str, str], None]  # title, message, tag
 
 
@@ -66,6 +67,16 @@ class Alerts:
         if (self._sent.get(kind) or {}).get("key"):
             self._sent[kind]["key"] = None
             self._save()
+
+    def last_key(self, kind: str) -> str | None:
+        return (self._sent.get(kind) or {}).get("key")
+
+    def memo(self, name: str) -> dict:
+        """Somewhere to keep notes between polls and restarts. Save them with ``keep``."""
+        return self._sent.setdefault(f"memo {name}", {})
+
+    def keep(self) -> None:
+        self._save()
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -212,3 +223,56 @@ def price_change(alerts: Alerts, coming: dict | None, change: dict | None, now: 
     key = f"{new['full_p']:.2f}/{new['cheap_p']:.2f}"
     text = f"{' and '.join(parts)} per kWh. Wattson will use the new prices by itself."
     return alerts.offer("price", key, f"Electricity prices change {when}", text, now)
+
+
+def power_cut(
+    alerts: Alerts, ups: dict, changes: list[tuple[datetime, str]], runtime: list[tuple[datetime, str]], now: datetime
+) -> bool:
+    """The power going off and coming back, as a UPS sees it. ``changes`` are its status since the last look, such as
+    "OL" on the mains or "OB DISCHRG" on battery; ``runtime`` is the seconds its battery has left."""
+    m = alerts.memo(f"power {ups['status']}")
+    for t, value in sorted(changes):
+        flags = value.split()
+        if not flags or value in ("unavailable", "unknown"):
+            continue
+        if "OB" in flags:
+            m["since"] = m.get("since") or t.isoformat()
+        elif m.get("since"):
+            if t - datetime.fromisoformat(m["since"]) >= CUT:
+                m["last"] = [m["since"], t.isoformat()]
+            m["since"] = None
+    m["checked"] = now.isoformat()
+    alerts.keep()
+    if m.get("since"):
+        since = datetime.fromisoformat(m["since"])
+        if now - since < CUT:
+            return False
+        text = f"The {ups['name']} has been running on its battery since {_at(since, alerts.tz, now)}."
+        left = _last_number(runtime)
+        if left is not None:
+            text += f" At this load it can last about {max(1, round(left / 60))} more minutes."
+        return alerts.offer("power", f"out {m['since']}", "Power cut", text, now)
+    if m.get("last"):
+        a, b = (datetime.fromisoformat(x) for x in m["last"])
+        told = alerts.last_key("power") == f"out {m['last'][0]}"
+        minutes = max(1, round((b - a).total_seconds() / 60))
+        text = f"It was off from {_at(a, alerts.tz, now)} to {_at(b, alerts.tz, now)}, {minutes} minute"
+        text += "s." if minutes != 1 else "."
+        title = "The power is back" if told else "There was a power cut"
+        return alerts.offer("power", f"back {m['last'][0]}", title, text, now)
+    return False
+
+
+def _at(t: datetime, tz: tzinfo, now: datetime) -> str:
+    local = t.astimezone(tz)
+    same = local.date() == now.astimezone(tz).date()
+    return f"{local:%H:%M}" if same else f"{local:%H:%M} on {_day(local.date())}"
+
+
+def _last_number(values: list[tuple[datetime, str]]) -> float | None:
+    for _, v in sorted(values, reverse=True):
+        try:
+            return float(v)
+        except ValueError:
+            continue
+    return None
