@@ -172,6 +172,8 @@ h3 + .legend, h3 + .plot { margin-top: 10px; }
 .finding .go { border: 0; padding: 0; background: none; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
 
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.card > .row { margin: 10px 0 12px; }
+.row .pair { display: flex; flex-wrap: wrap; gap: 8px; margin-right: 12px; }
 .row .label { color: var(--ink-2); margin-right: 4px; }
 .row button, .row select, .row input, .try input[type="number"] {
   font: inherit;

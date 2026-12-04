@@ -9,8 +9,9 @@ from __future__ import annotations
 import json
 import re
 import threading
+from collections import defaultdict
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from statistics import quantiles
 
@@ -165,6 +166,37 @@ def usage(
     return out
 
 
+def over_time(
+    found: Iterable[dict],
+    means: dict[str, dict[datetime, float]],
+    prices: dict[datetime, float],
+    rates: Rates,
+    now: datetime,
+    tz: tzinfo,
+) -> dict[str, dict[str, list[list]]]:
+    """What each device used as [when, kWh, pounds]: every finished day Home Assistant has averages for, and every
+    hour of the last week. Days with fewer than 20 hours recorded are left out, as they would look like a drop."""
+    out: dict[str, dict[str, list[list]]] = {"days": {}, "hours": {}}
+    today, week = now.astimezone(tz).date().isoformat(), now - timedelta(days=7)
+    for d in found:
+        scale = (watts_each(d["unit"], d.get("full_w")) or 0) / 1000
+        days: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0])
+        hours = []
+        for t, v in sorted(means.get(d["entity"], {}).items()):
+            local, kwh = t.astimezone(tz), v * scale
+            gbp = kwh * prices.get(t, rates.pence(t)) / 100
+            x = days[local.date().isoformat()]
+            x[0], x[1], x[2] = x[0] + kwh, x[1] + gbp, x[2] + 1
+            if t >= week:
+                hours.append([f"{local:%Y-%m-%dT%H}", round(kwh, 4), round(gbp, 4)])
+        rows = [[day, round(k, 3), round(p, 3)] for day, (k, p, n) in sorted(days.items()) if n >= 20 and day < today]
+        if rows:
+            out["days"][d["entity"]] = rows
+        if hours:
+            out["hours"][d["entity"]] = hours
+    return out
+
+
 class DeviceStore:
     """Choices made on the dashboard. Used by the polling loop and the web server, so every access takes the lock."""
 
@@ -177,6 +209,7 @@ class DeviceStore:
         self._labels: dict[str, str] = {}  # categories made here
         self._found: list[dict] = []
         self._usage: dict[str, dict] = {}
+        self._trend: dict[str, dict[str, list[list]]] = {"days": {}, "hours": {}}
         if path.exists():
             raw = json.loads(path.read_text(encoding="utf-8"))
             self._chosen, self._labels = raw.get("devices") or {}, raw.get("categories") or {}
@@ -206,9 +239,9 @@ class DeviceStore:
         with self._lock:
             return dict(self._labels)
 
-    def set_found(self, found: list[dict], used: dict[str, dict]) -> None:
+    def set_found(self, found: list[dict], used: dict[str, dict], trend: dict | None = None) -> None:
         with self._lock:
-            self._found, self._usage = found, used
+            self._found, self._usage, self._trend = found, used, trend or {"days": {}, "hours": {}}
 
     def entities(self) -> list[str]:
         with self._lock:
@@ -229,7 +262,12 @@ class DeviceStore:
                         "used": self._usage.get(d["entity"]),
                     }
                 )
-            return {"devices": devices, "categories": self._categories(), "labels": dict(self._labels)}
+            return {
+                "devices": devices,
+                "categories": self._categories(),
+                "labels": dict(self._labels),
+                "trend": self._trend,
+            }
 
     def _categories(self) -> list[dict]:
         keys = [*SUGGESTED, *self._built_in, *(k.category for k in self._base.values()), *self._labels]

@@ -29,6 +29,8 @@ const text = (x, y, str, cls = "axis", anchor = "middle") => s("text", { x, y, c
 
 const isHatch = (c) => c?.startsWith("hatch-");
 const svgFill = (c) => (isHatch(c) ? `url(#${c})` : c);
+/** On a line, stripes become dashes. */
+const solid = (c) => (isHatch(c) ? `var(--c${c.slice(6)})` : c);
 export function paint(el, c) {
   if (isHatch(c)) el.classList.add(c);
   else el.style.background = c;
@@ -294,8 +296,8 @@ function path(x, f) {
   });
   return runs.map((r) =>
     r.length === 1
-      ? s("circle", { cx: r[0][0], cy: r[0][1], r: 2, fill: x.color })
-      : s("path", { d: "M" + r.map((p) => p.map((v) => v.toFixed(1)).join(",")).join("L"), class: "line", stroke: x.color }),
+      ? s("circle", { cx: r[0][0], cy: r[0][1], r: 2, fill: solid(x.color) })
+      : s("path", { d: "M" + r.map((p) => p.map((v) => v.toFixed(1)).join(",")).join("L"), class: "line", stroke: solid(x.color), "stroke-dasharray": isHatch(x.color) ? "6 5" : null }),
   );
 }
 
@@ -311,7 +313,7 @@ function drawLines({ labels, series, yFmt, fmt = yFmt, xTicks, zero = false, hei
     const cross = s("line", { y1: f.top, y2: f.top + f.ih, class: "cross", visibility: "hidden" });
     f.root.append(cross);
     for (const x of series) f.root.append(...path(x, f));
-    const dots = series.map((x) => s("circle", { r: 4, fill: x.color, class: "dot", visibility: "hidden" }));
+    const dots = series.map((x) => s("circle", { r: 4, fill: solid(x.color), class: "dot", visibility: "hidden" }));
     f.root.append(...dots);
     readout(f, labels.length, false, (i) => ({
       title: labels[i],
