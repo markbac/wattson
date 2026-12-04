@@ -204,6 +204,7 @@ Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another hea
 ## Limits
 
 - Octopus telemetry arrives a few minutes late, and Wattson waits another 10 minutes so each reading has context on both sides. Sensors trail real time by roughly 15 minutes.
+- Octopus skips about one reading in 30. The next reading counts for the time missed, up to a minute. Longer gaps are left out of the totals.
 - Loads that never switch off (servers, routers, standby) can only be split by measuring them with plugs.
 - Appliances with the same power draw are told apart by duration, rhythm and time of day, so expect some mislabels.
 - A light's wattage is learned at one brightness, so dimmed lights are counted at their usual level. Lights that always switch together get an equal share of their combined wattage until something tells them apart; the total is right, the split may not be. Give a light `watts` in `config.yaml` if you know it, and it is taken out of the shared steps. LED bulbs under about 5 W are hard to tell from the meter's noise unless switched in a group.
