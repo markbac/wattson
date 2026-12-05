@@ -61,6 +61,7 @@ class State:
     today: Day | None = None
     yesterday: Day | None = None
     light_steps: list[dict] = field(default_factory=list)  # recent switchings: entities changed, meter step
+    plug_steps: list[dict] = field(default_factory=list)  # the same, measured by the plug that feeds them
     smart_slots: list[str] = field(default_factory=list)  # half hours the car charged with Octopus in control
     lights: dict[str, dict] = field(default_factory=dict)  # entity -> name, watts and where those came from
 
@@ -113,6 +114,7 @@ class Ledger:
                 today=Day(**raw["today"]) if raw.get("today") else None,
                 yesterday=Day(**raw["yesterday"]) if raw.get("yesterday") else None,
                 light_steps=raw.get("light_steps") if isinstance(raw.get("light_steps"), list) else [],
+                plug_steps=raw.get("plug_steps") if isinstance(raw.get("plug_steps"), list) else [],
                 lights=raw.get("lights") or {},
                 smart_slots=raw.get("smart_slots") or [],
             )

@@ -318,3 +318,10 @@ line.base { stroke: var(--axis); }
   .try label { grid-template-columns: 1fr 84px; }
   .try label > span { grid-column: 1 / -1; }
 }
+.device .feeds { grid-column: 1 / -1; font-size: 13.5px; color: var(--ink-2); }
+.device .feeds summary { cursor: pointer; width: fit-content; }
+.device .feeds fieldset { border: 0; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.device .feeds legend { font-weight: 600; color: var(--ink); padding: 0; margin-bottom: 2px; width: 100%; }
+.device .feeds label.tick { display: flex; gap: 6px; align-items: center; grid: none; font-size: 13.5px; }
+.device .feeds label.tick input { width: auto; min-height: 0; margin: 0; padding: 0; }
+.device .feeds p { margin-top: 8px; }

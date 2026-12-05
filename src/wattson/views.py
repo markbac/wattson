@@ -343,7 +343,11 @@ def lights(days: list[Day], known: dict[str, dict], full_p: float) -> list[dict]
         per_day = 1 / len(recent)
         out.append(
             {
+                "entity": eid,
                 "name": info["name"],
+                "room": info.get("room"),
+                "plug": info.get("plug"),
+                "counted_in": info.get("counted_in"),
                 "watts": info["watts"],
                 "source": info["source"],
                 "days": len(recent),
