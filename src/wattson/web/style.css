@@ -335,3 +335,12 @@ line.base { stroke: var(--axis); }
 .topo b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 .topo li.dim > .node { opacity: 0.55; }
 @media (max-width: 560px) { .topo ul { margin-left: 6px; padding-left: 8px; } .topo .node { grid-template-columns: minmax(0, 1fr) 56px; } .topo .tbar { grid-column: 1 / -1; grid-row: 2; } }
+.guessing { margin-top: 10px; font-size: 13.5px; color: var(--ink-2); }
+.guessing summary { cursor: pointer; width: fit-content; }
+.guesses { display: grid; gap: 6px; margin: 8px 0; }
+.guess { display: grid; grid-template-columns: minmax(0, 1fr) 96px auto; gap: 8px; align-items: center; }
+.guess input, .guessing .add { font: inherit; font-size: 14px; min-height: 32px; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; padding: 4px 8px; }
+.guess .w { display: flex; gap: 4px; align-items: center; }
+.guess .w input { width: 100%; }
+.guessing .add { cursor: pointer; width: auto; }
+@media (max-width: 560px) { .guess { grid-template-columns: minmax(0, 1fr) 80px; } .guess .add { grid-column: 1 / -1; justify-self: start; } }

@@ -351,3 +351,32 @@ def test_a_plug_can_feed_lights_and_keeps_them_when_renamed(tmp_path):
         s.assign({"entity": "sensor.s2_power", "category": "ev", "feeds": ["light.deck"]})
     s.assign({"entity": "sensor.s1_power", "category": None})
     assert s.feeds() == {}  # a device that isn't separated isn't measured
+
+
+# Guesses at the baseload
+
+
+def test_baseload_guesses_start_filled_and_can_be_changed(tmp_path):
+    s = store(tmp_path)
+    assert s.view()["estimates"][0]["name"] == "Smart speakers, displays and clocks"
+    s.assign({"estimates": [{"name": " Fish tank ", "watts": 40}]})
+    assert s.view()["estimates"] == [{"name": "Fish tank", "watts": 40.0}]
+    again = DeviceStore(tmp_path / "devices.json", [], BASE_CATEGORIES)
+    assert again.view()["estimates"] == [{"name": "Fish tank", "watts": 40.0}]
+    s.assign({"estimates": []})
+    assert s.view()["estimates"] == []  # an empty list is kept, not refilled with the first guesses
+    for bad, why in [
+        ([{"name": "", "watts": 5}], "needs a name"),
+        ([{"name": "x", "watts": -1}], "0 to 5000"),
+        ([{"name": "x", "watts": True}], "0 to 5000"),
+        ("lots", "Up to"),
+        ([{"name": "x", "watts": 1}] * 21, "Up to"),
+    ]:
+        with pytest.raises(Refused, match=why):
+            s.assign({"estimates": bad})
+
+
+def test_the_page_can_save_guesses(site):
+    _, s, c = site
+    r = c.post("/api/device", json={"estimates": [{"name": "Router", "watts": 12}]}, headers=OURS)
+    assert r.status_code == 200 and r.json()["estimates"] == [{"name": "Router", "watts": 12.0}]

@@ -23,6 +23,19 @@ SUFFIX = re.compile(r" (power|current consumption)$", re.I)  # says what is meas
 MOST_TEXT = 40
 MOST_CATEGORIES = 20
 MOST_FEEDS = 30
+MOST_ESTIMATES = 20
+# A first guess at what makes up the always-on load, for a house with a lot of smart kit. Edited on the dashboard.
+STARTING_ESTIMATES = [
+    {"name": "Smart speakers, displays and clocks", "watts": 35},
+    {"name": "Router and Wi-Fi points not on a measured plug", "watts": 25},
+    {"name": "Smart plugs and strips on standby", "watts": 20},
+    {"name": "Raspberry Pis and home server", "watts": 20},
+    {"name": "Powerline adapters", "watts": 15},
+    {"name": "Sonos speakers", "watts": 15},
+    {"name": "Boiler, doorbell, car charger, meter display", "watts": 12},
+    {"name": "Games console on standby", "watts": 10},
+    {"name": "Smart bulbs and strips on standby", "watts": 8},
+]
 FEEDABLE = re.compile(r"^(light|switch)\.[a-z0-9_]{1,100}$")
 # Worked out by Wattson from what is left over, so nothing can be put in them.
 WORKED_OUT = {"always_on", "background", "unidentified"}
@@ -242,9 +255,12 @@ class DeviceStore:
         self._usage: dict[str, dict] = {}
         self._trend: dict[str, dict[str, list[list]]] = {"days": {}, "hours": {}}
         self._switchables: list[dict] = []
+        self._estimates: list[dict] = [dict(x) for x in STARTING_ESTIMATES]
         if path.exists():
             raw = json.loads(path.read_text(encoding="utf-8"))
             self._chosen, self._labels = raw.get("devices") or {}, raw.get("categories") or {}
+            if isinstance(raw.get("estimates"), list):
+                self._estimates = raw["estimates"]
 
     def loads(self) -> list[KnownLoad]:
         """Every device with a category, for the breakdown."""
@@ -321,6 +337,7 @@ class DeviceStore:
             return {
                 "devices": devices,
                 "switchables": list(self._switchables),
+                "estimates": [dict(x) for x in self._estimates],
                 "categories": self._categories(),
                 "labels": dict(self._labels),
                 "trend": self._trend,
@@ -335,6 +352,8 @@ class DeviceStore:
         Neither takes the device out of the breakdown."""
         if not isinstance(change, dict):
             raise Refused("That isn't a change Wattson understands.")
+        if "estimates" in change and "entity" not in change:
+            return self._set_estimates(change["estimates"])
         with self._lock:
             found = {d["entity"]: d for d in self._found}
             device = found.get(change.get("entity"))
@@ -353,6 +372,24 @@ class DeviceStore:
                 **({"full_w": device["full_w"]} if device.get("full_w") else {}),
                 **({"feeds": feeds} if feeds else {}),
             }
+            self._save()
+
+    def _set_estimates(self, raw: object) -> None:
+        """What you think makes up the always-on load that nothing measures: a name and watts for each."""
+        if not isinstance(raw, list) or len(raw) > MOST_ESTIMATES:
+            raise Refused(f"Up to {MOST_ESTIMATES} guesses.")
+        out = []
+        for x in raw:
+            if not isinstance(x, dict):
+                raise Refused("That isn't a change Wattson understands.")
+            name, watts = _text(x.get("name")), x.get("watts")
+            if not name:
+                raise Refused("Each guess needs a name.")
+            if isinstance(watts, bool) or not isinstance(watts, int | float) or not 0 <= watts <= 5000:
+                raise Refused("Watts have to be a number from 0 to 5000.")
+            out.append({"name": name, "watts": round(float(watts), 1)})
+        with self._lock:
+            self._estimates = out
             self._save()
 
     def _feeds(self, raw: object, plug: str) -> list[str]:
@@ -409,7 +446,8 @@ class DeviceStore:
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"devices": self._chosen, "categories": self._labels}, indent=1), encoding="utf-8")
+        doc = {"devices": self._chosen, "categories": self._labels, "estimates": self._estimates}
+        tmp.write_text(json.dumps(doc, indent=1), encoding="utf-8")
         tmp.replace(self.path)
 
 
