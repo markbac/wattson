@@ -3,7 +3,7 @@ import { bars, card, columns, dayStack, h, heatmap, hideTip, lines, scatter, seg
 // State
 
 const data = { live: null, history: null, days: [], devices: null };
-const ui = { tab: "overview", range: 30, day: null, unit: "kwh", step: "days" };
+const ui = { tab: "overview", range: 30, day: null, unit: "kwh", step: "days", where: "days" };
 const tryOut = { solar: 4, sell: 15, move: 10, degrees: 1, battery: 10, flat: 25, milesPerKwh: 3.5, petrol: 140, mpg: 45 };
 
 // Words and numbers
@@ -436,6 +436,8 @@ function electricity() {
     about("electricity"),
     rangeRow(),
     grid(
+      whereCard(),
+      baseloadCard(),
       columnCard({
         wide: true, title: "Electricity used", days, fmt: kwh, axis: (v) => num(v),
         parts: [{ name: "House", color: C.house, get: (d) => d.e.kwh - (d.e.ev ?? d.e.ev_est ?? 0) }, { name: "Car", color: C.car, get: (d) => d.e.ev ?? d.e.ev_est }],
@@ -1056,9 +1058,141 @@ function guide() {
       ["Forecasts assume you carry on as you are", "They know your habits and the weather, not your plans. The Forecast tab shows how far out they have been."],
       ["Gas forecasts treat each day alone", "A mild day after a cold spell looks high, because the house is still warming up."],
       ["Appliance sensors can report late", "Some send their energy in one jump, so a use can land in the wrong hour."],
-      ["Anyone at home can open this page", "It has no login. The one thing it can change is which category a device is in, on the Devices tab."],
+      ["Anyone at home can open this page", "It has no login. The only things it can change are which category a device is in and what it feeds, on the Devices tab, and your baseload guesses, on the Electricity tab."],
     ]),
   ];
+}
+
+// Where all the electricity goes. What a device measures is drawn solid; what Wattson works out from the meter is
+// striped. The always-on part is split into your guesses (Electricity tab, baseload card) and what's left.
+const measuredCats = () => new Set((data.devices?.devices ?? []).filter((d) => d.category).map((d) => d.category));
+const guessW = () => sum((data.devices?.estimates ?? []).map((x) => x.watts));
+const GUESSED = "always_on_guessed";
+
+function whereSeries(cats, valueOf, guessOf) {
+  const measured = measuredCats();
+  const order = [...cats].sort((a, b) => (measured.has(b) - measured.has(a)) || byOrder(a, b));
+  let solidN = 0, stripeN = 0;
+  const colour = (c) => (measured.has(c) ? `var(--c${(solidN++ % 8) + 1})` : `hatch-${(stripeN++ % 8) + 1}`);
+  const out = [];
+  for (const c of order) {
+    if (c === "always_on" && guessW() > 0) {
+      out.push({ name: "Always-on: your guesses", color: colour(GUESSED), values: guessOf((v) => v.g) });
+      out.push({ name: "Always-on: not explained", color: colour(c), values: guessOf((v) => v.rest) });
+    } else out.push({ name: `${catName(c)}${measured.has(c) ? "" : " (worked out)"}`, color: colour(c), values: valueOf(c) });
+  }
+  return out.filter((x) => x.values.some((v) => v > 0));
+}
+
+/** Split an always-on amount into the part your guesses cover and the rest. ``full`` is what the guesses add up to. */
+const splitOn = (on, full) => { const g = Math.min(on ?? 0, full); return { g, rest: Math.max(0, (on ?? 0) - g) }; };
+
+function whereCard() {
+  const how = ["Solid is measured by a plug or a device's own sensor, so it's exact. Striped is worked out from the whole-house meter, so it's an estimate.", `The always-on part is split in two: the guesses you keep in the baseload card below (${watts(guessW())} in all) and whatever is left.`, "On a day the car charges it dwarfs the rest. Click its name in the legend to hide it."];
+  const box = ui.where === "today" ? whereToday(how) : whereDays(how);
+  const choice = h("div", { class: "row" }, h("div", { class: "pair", role: "group", "aria-label": "Period" },
+    [["days", "Each day"], ["today", "Today, to the latest reading"]].map(([v, name]) => h("button", { type: "button", "aria-pressed": String(ui.where === v), onclick: () => { ui.where = v; render(); } }, name))));
+  box.querySelector("h3").after(choice);
+  return box;
+}
+
+const TITLE = "Where all the electricity goes";
+
+function whereDays(how) {
+  const T = data.history.category_trend ?? { days: [] };
+  const L = data.live;
+  const rows = [...T.days.filter((r) => r.d !== L?.day).slice(-(ui.range || 400)), ...(L ? [{ d: L.day, kwh: L.kwh, today: true }] : [])];
+  if (rows.length < 2) return card({ wide: true, title: TITLE, empty: "This needs two days recorded by Wattson." });
+  const cats = new Set(rows.flatMap((r) => Object.keys(r.kwh)));
+  const hoursIn = (r) => (r.today ? Math.min(24, Math.max(0.1, (Date.parse(L.as_of) - Date.parse(`${L.day}T00:00:00`)) / 36e5)) : 24);
+  const series = whereSeries(cats, (c) => rows.map((r) => r.kwh[c] ?? 0), (pick) => rows.map((r) => pick(splitOn(r.kwh.always_on, (guessW() * hoursIn(r)) / 1000))));
+  const labels = rows.map((r) => (r.today ? `${longDay(r.d)} (so far)` : longDay(r.d)));
+  const house = series.filter((x) => x.name !== catName("ev"));
+  const all = sum(house.map((x) => sum(x.values))), exact = sum(house.filter((x) => !striped(x.color)).map((x) => sum(x.values)));
+  return card({
+    wide: true, title: TITLE, keys: series,
+    says: `Over these ${rows.length} days, ${num((100 * exact) / Math.max(0.001, all))}% of the house's use, car left out, was measured directly. The rest is worked out.`,
+    draw: columns({ labels, series, yFmt: (v) => num(v), fmt: kwh, xTicks: ticks(rows.map((r) => shortDay(r.d))), total: true }),
+    numbers: () => ({ head: ["Day", ...series.map((x) => x.name)], rows: rows.map((r, i) => [labels[i], ...series.map((x) => kwh(x.values[i]))]) }),
+    how,
+  });
+}
+
+// Today's detail comes from its own file, fetched once per new reading.
+const today = { key: null, detail: null };
+function whereToday(how) {
+  const L = data.live, key = `${L?.day}|${L?.as_of}`;
+  if (today.key !== key) {
+    today.key = key;
+    fetch(`api/day/${L.day}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((d) => { today.detail = d; if (ui.tab === "electricity" && ui.where === "today") render(); });
+  }
+  const detail = today.detail?.day === L?.day ? today.detail : null;
+  if (!detail?.n) return card({ wide: true, title: TITLE, empty: "Loading today…" });
+  const n = detail.n.length, got = (i) => detail.n[i] > 0;
+  const series = whereSeries(new Set(Object.keys(detail.w)), (c) => detail.w[c].map((v, i) => (got(i) ? v : null)), (pick) => (detail.w.always_on ?? []).map((v, i) => (got(i) ? pick(splitOn(v, guessW())) : null)));
+  return card({
+    wide: true, title: TITLE, keys: series,
+    says: `${watts(Math.round(L.total_w ?? sum(Object.values(L.power))))} now. The last few minutes are still being worked out.`,
+    draw: dayStack({ labels: detail.n.map((_, i) => hhLabel(i, n)), series, price: detail.n.map((_, i) => detail.price?.[Math.floor((i * 48) / n)] ?? null), full: (data.history.tariff.full_p + data.history.tariff.cheap_p) / 2, yFmt: watts, xTicks: hourTicks(n), short: hours(n) }),
+    numbers: () => ({ head: ["Time", ...series.map((x) => x.name)], rows: detail.n.map((_, i) => i).filter((i) => i % 6 === 0 && got(i)).map((i) => [hhLabel(i, n), ...series.map((x) => (x.values[i] == null ? null : watts(x.values[i])))]) }),
+    how,
+  });
+}
+const striped = (c) => c?.startsWith("hatch-");
+
+// What makes up the baseload: measured devices at their quietest, your guesses for the rest, and what's left over.
+function baseloadCard() {
+  // At its quietest hours over 30 days; a device too new for that counts at what it draws now.
+  const quiet = (d) => d.used?.idle_w ?? data.live?.devices?.[d.entity] ?? d.watts ?? 0;
+  const devs = (data.devices?.devices ?? []).filter((d) => d.category && !["ev", "laundry"].includes(d.category) && quiet(d) > 0)
+    .map((d) => ({ ...d, quiet: quiet(d) })).sort((a, b) => b.quiet - a.quiet);
+  const floor = data.live?.power?.always_on ?? null;
+  const guesses = (data.devices?.estimates ?? []).map((x) => ({ ...x }));
+  const measured = sum(devs.map((d) => d.quiet));
+  const total = (floor ?? 0) + measured;
+  const left = Math.max(0, (floor ?? 0) - sum(guesses.map((x) => x.watts)));
+  const parts = [
+    ...devs.map((d, i) => ({ name: `${deviceName(d)} (measured${d.used?.idle_w == null ? ", now" : ""})`, value: d.quiet, color: `var(--c${(i % 8) + 1})` })),
+    ...guesses.map((x, i) => ({ name: `${x.name} (your guess)`, value: x.watts, color: `hatch-${(i % 8) + 1}` })),
+    ...(left > 0 ? [{ name: "Not explained yet", value: left, color: "var(--other)" }] : []),
+  ];
+  const status = h("p", { class: "saved", "aria-live": "polite" });
+  const list = h("div", { class: "guesses" });
+  const rowOf = (x) => {
+    const name = h("input", { type: "text", maxLength: 40, value: x.name, "aria-label": "What it is" });
+    const w = h("input", { type: "number", min: 0, max: 5000, step: 1, value: x.watts, "aria-label": "Watts" });
+    const row = h("div", { class: "guess" }, name, h("label", { class: "w" }, w, " W"), h("button", { type: "button", class: "add", "aria-label": `Remove ${x.name}`, onclick: () => { row.remove(); save(); } }, "Remove"));
+    name.onchange = w.onchange = save;
+    return row;
+  };
+  list.append(...guesses.map(rowOf));
+  async function save() {
+    const rows = [...list.querySelectorAll(".guess")].map((r) => ({ name: r.querySelector("input[type=text]").value.trim(), watts: Number(r.querySelector("input[type=number]").value) })).filter((x) => x.name);
+    status.className = "saved";
+    status.textContent = "Saving…";
+    try {
+      const r = await fetch("api/device", { method: "POST", headers: { "Content-Type": "application/json", "X-Wattson": "1" }, body: JSON.stringify({ estimates: rows }) });
+      const answer = await r.json();
+      if (!r.ok) throw new Error(answer.error);
+      data.devices = answer;
+      render();
+    } catch (e) {
+      status.classList.add("bad");
+      status.textContent = e instanceof TypeError || e instanceof SyntaxError ? "Couldn't reach Wattson, so nothing was saved." : e.message;
+    }
+  }
+  const box = card({
+    wide: true,
+    title: "What makes up your baseload",
+    says: floor == null ? null : `About ${watts(Math.round(total))} never switches off, about ${gbp((total * 8.76 * (data.history.average_p ?? 30)) / 100, 0)} a year. ${watts(Math.round(measured))} of it is measured; ${watts(Math.round(left))} isn't explained yet.`,
+    empty: floor == null ? "Waiting for the first reading." : null,
+    draw: segments({ parts, fmt: (v) => watts(Math.round(v)) }),
+    numbers: () => ({ head: ["Part", "Watts", "A year"], rows: parts.map((x) => [x.name, watts(Math.round(x.value)), gbp((x.value * 8.76 * (data.history.average_p ?? 30)) / 100, 0)]) }),
+    how: ["The baseload is what the house never drops below. Measured devices count at their quietest hours over 30 days. The rest is Wattson's always-on figure, which your guesses split up.", "Your guesses are only that: change them as you learn more, for example by putting a plug on something. Anything a plug measures comes out of Always-on by itself, so remove its guess then.", "After you add a plug, Always-on takes a day or two to settle lower, so for a while the total can look a little high.", "A year's cost uses your average price per kWh."],
+  });
+  box.append(h("details", { class: "guessing" }, h("summary", {}, "Edit your guesses"), list,
+    h("button", { type: "button", class: "add", onclick: () => { list.append(rowOf({ name: "", watts: 0 })); list.lastChild.querySelector("input").focus(); } }, "Add a guess"), status));
+  return box;
 }
 
 // Topology: where the meter's power goes right now, as a tree. Measured devices are exact; the rest is
