@@ -325,3 +325,13 @@ line.base { stroke: var(--axis); }
 .device .feeds label.tick { display: flex; gap: 6px; align-items: center; grid: none; font-size: 13.5px; }
 .device .feeds label.tick input { width: auto; min-height: 0; margin: 0; padding: 0; }
 .device .feeds p { margin-top: 8px; }
+.topo, .topo ul { list-style: none; margin: 0; padding: 0; }
+.topo ul { margin-left: 14px; padding-left: 12px; border-left: 1px solid var(--grid); }
+.topo .node { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(60px, 1fr) 64px; gap: 10px; align-items: center; padding: 4px 0; }
+.topo .nm { overflow-wrap: anywhere; }
+.topo .nm small { display: block; color: var(--ink-2); font-size: 12px; }
+.topo .tbar { display: block; height: 8px; background: var(--grid); border-radius: 4px; overflow: hidden; }
+.topo .tbar span { display: block; height: 100%; border-radius: 4px; }
+.topo b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.topo li.dim > .node { opacity: 0.55; }
+@media (max-width: 560px) { .topo ul { margin-left: 6px; padding-left: 8px; } .topo .node { grid-template-columns: minmax(0, 1fr) 56px; } .topo .tbar { grid-column: 1 / -1; grid-row: 2; } }

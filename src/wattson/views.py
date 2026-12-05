@@ -737,7 +737,14 @@ def history(
 
 
 def live(
-    day: Day, power: dict[str, float], as_of: datetime, insights: Insights, standing_p: float, now: datetime
+    day: Day,
+    power: dict[str, float],
+    as_of: datetime,
+    insights: Insights,
+    standing_p: float,
+    now: datetime,
+    devices: dict[str, float] | None = None,
+    total_w: float | None = None,
 ) -> dict:
     """Everything on the dashboard that changes with each poll."""
     return {
@@ -745,6 +752,8 @@ def live(
         "as_of": as_of.isoformat(),
         "day": day.day,
         "power": {c: round(w) for c, w in power.items()},
+        "devices": {e: round(w, 1) for e, w in (devices or {}).items()},
+        "total_w": None if total_w is None else round(total_w),
         "kwh": {c: _r(v, 3) for c, v in day.kwh.items()},
         "gbp": {c: _r(v / 100, 3) for c, v in day.pence.items()},
         "standing_gbp": _r(standing_p / 100),

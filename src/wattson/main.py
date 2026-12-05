@@ -212,6 +212,9 @@ def cycle(
 
     recent = [a for a in allocations if a.at > samples[-1].at - timedelta(minutes=5)]
     power_now = {c: sum(a.parts.get(c, 0.0) for a in recent) / max(1, len(recent)) for c in s.categories}
+    # What each measured device and the whole house drew over the same five minutes, for the topology view.
+    devices_now = {e: sum(x.at(a.at) for a in recent) / len(recent) for e, x in each.items()} if recent else {}
+    total_now = sum(a.total for a in recent) / len(recent) if recent else None
     day = ledger.state.today
     if day is not None:
         pub.publish(day, power_now, ledger.state.floor_w or floor, lag, s.tariff.standing_p_per_day)
@@ -233,7 +236,10 @@ def cycle(
         pub.publish_insights(insights)
         if web is not None:
             as_of = allocations[-1].at if allocations else settle
-            web.put("live", views.live(day, power_now, as_of, insights, s.tariff.standing_p_per_day, now))
+            web.put(
+                "live",
+                views.live(day, power_now, as_of, insights, s.tariff.standing_p_per_day, now, devices_now, total_now),
+            )
             if timeline is not None:
                 web.put("days", {"days": timeline.days()})
     ledger.save()
