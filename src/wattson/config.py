@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 
 # Categories every install has. Known loads (plugs, chargers) can add more.
-BASE_CATEGORIES = ["always_on", "background", "cooking", "kettle", "late_night", "unidentified", "ev"]
+BASE_CATEGORIES = ["always_on", "background", "cooking", "kettle", "late_night", "heating", "unidentified", "ev"]
 
 
 @dataclass(slots=True)

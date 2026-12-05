@@ -13,6 +13,8 @@ from .config import KnownLoad, SwitchedLoad, watts_each
 from .switches import Changes
 
 log = logging.getLogger(__name__)
+# States that mean a thing is drawing power: a light or switch, a TV playing or paused, a computer on the network.
+ON = {"on", "playing", "paused", "idle", "buffering", "home", "heat", "heating"}
 
 
 def sum_series(series_list: list[list[tuple[datetime, float]]]) -> StepSeries:
@@ -140,11 +142,12 @@ class HomeAssistant:
         return out
 
     def on_off_history(self, ids: list[str], start: datetime, end: datetime) -> dict[str, Changes]:
-        """Each entity's state changes as (time, is on), with None while it is unavailable or unknown."""
+        """Each entity's state changes as (time, is on), with None while it is unavailable or unknown.
+        A TV showing its home screen ("idle") is on; one on standby or a computer not on the network is off."""
         if not ids:
             return {}
         hist = self._history(ids, start, end)
         return {
-            eid: [(t, None if state in ("unavailable", "unknown") else state == "on") for t, state in pts]
+            eid: [(t, None if state in ("unavailable", "unknown") else state in ON) for t, state in pts]
             for eid, pts in hist.items()
         }

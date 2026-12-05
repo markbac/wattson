@@ -64,18 +64,21 @@ def classify(events: list[Event], rules: Rules, tz: tzinfo) -> list[Event]:
         boils = [e for e in group if 2400 <= e.watts <= 2700 and 60 <= e.seconds <= rules.kettle_max_s]
         boils = [e for e in boils if id(e) not in rhythmic]
         cooking = [e for e in group if all(e is not b for b in boils)]
-        if _is_session(cooking) and _in_hours(cooking[0].start.astimezone(tz).hour, rules.cooking_hours):
-            appliance = _appliance(cooking, rhythmic)
-            cycling = [] if appliance else _cycling_heater(cooking, rhythmic)
+        session = _is_session(cooking)
+        appliance = _appliance(cooking, rhythmic) if session else None
+        # A heater holding a room's temperature, such as an oil radiator, at any hour.
+        cycling = _cycling_heater(cooking, rhythmic) if session and not appliance else []
+        if cycling:
             for e in cycling:
-                e.session = cycling[0].start  # one entry in the list, but not a category we can name
-            rest = [e for e in cooking if all(e is not c for c in cycling)]
-            if cycling:
-                for e in rest:
+                e.category, e.session = "heating", cycling[0].start  # one entry in the list
+            for e in cooking:
+                if e.category is None:
                     _classify_alone(e, rules, tz)
-            else:
-                for e in rest:
-                    e.category, e.appliance, e.session = "cooking", appliance, cooking[0].start
+            for e in boils:
+                e.category = "kettle"
+        elif session and _in_hours(cooking[0].start.astimezone(tz).hour, rules.cooking_hours):
+            for e in cooking:
+                e.category, e.appliance, e.session = "cooking", appliance, cooking[0].start
             for e in boils:
                 e.category = "kettle"
         else:
@@ -132,8 +135,9 @@ def _appliance(events: Sequence[Event], rhythmic: set[int]) -> str | None:
 
 
 def _cycling_heater(events: Sequence[Event], rhythmic: set[int]) -> list[Event]:
-    """The bursts of something of about 1.1 kW holding a temperature: under a minute or so on, the same off,
-    many times over. Too small for an oven, too regular for a microwave. Empty if that is not what this is."""
+    """The bursts of a heater of about 1.1 kW holding a temperature, such as an oil radiator: under a minute or so
+    on, a few minutes off, many times over. Too small for an oven, too regular for a microwave. Empty if that is not
+    what this is."""
     size = [e for e in events if 950 <= e.watts <= 1250]
     pulses = [e for e in size if id(e) in rhythmic and 20 <= e.seconds <= 90]
     return size if len(pulses) >= 4 and len(size) > len(events) / 2 else []

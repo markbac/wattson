@@ -14,7 +14,7 @@ from . import sun
 from .analytics import fit_line
 from .appliances import LOOK_BACK, ApplianceLog, summary
 from .config import Settings
-from .devices import DeviceStore, find, over_time, switchables, usage
+from .devices import DeviceStore, find, over_time, signal_choices, switchables, usage
 from .hastats import HAStats
 from .homeassistant import HomeAssistant
 from .ledger import Day
@@ -603,12 +603,13 @@ class HouseInsights:
         registries, states = self.stats.registries(), self.ha.states()
         found = find(*registries, states)
         lights = switchables(*registries, states)
+        signals = signal_choices(*registries, states)
         if found:
             self.stats.refresh([d["entity"] for d in found], now, DEVICE_HISTORY)
         prices = price_by_hour(list(self.meter.rows["electricity"].values())[-DEVICE_HISTORY.days * 48 :], self.rates)
         means = self.stats.means
         trend = over_time(found, means, prices, self.rates, now, self.rates.tz)
-        self.devices.set_found(found, usage(found, means, prices, self.rates, now), trend, lights)
+        self.devices.set_found(found, usage(found, means, prices, self.rates, now), trend, lights, signals)
 
     def _refresh_runs(self, now: datetime) -> None:
         watched = {n: a for n, a in self.s.house.appliances.items() if a.state}

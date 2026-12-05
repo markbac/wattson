@@ -32,6 +32,9 @@ log = logging.getLogger("wattson")
 BUFFER = timedelta(hours=12)  # readings kept in memory so long loads are seen whole
 RELIST_MARGIN = timedelta(hours=2)  # events this close to the start of the buffer may be cut short
 OVERLAP = timedelta(minutes=15)  # re-fetch this much in case late readings arrive
+# A router notices a computer some time after it starts, and lets it go minutes after it stops, so its steps are
+# read further out than a light's.
+TRACKER_SIDE = (timedelta(minutes=4), timedelta(minutes=10))
 
 
 class Buffer:
@@ -143,9 +146,10 @@ def cycle(
     cheap = ha.dispatches(s.house.dispatching, now, planned) if s.house.dispatching else []
 
     fed: dict[str, dict] = {}
+    linked: dict[str, dict] = {}
     if devices is not None:  # categories may have been changed on the dashboard since the last poll
         s.known_loads, s.category_labels = devices.loads(), devices.labels()
-        fed = devices.feeds()
+        fed, linked = devices.feeds(), devices.signals()
     each: dict[str, StepSeries] = {}
     known = ha.known_series(s.known_loads, start - timedelta(hours=1), now, each)
     if s.house.dispatching:
@@ -158,29 +162,37 @@ def cycle(
     rules = ha.switched_entities(s.switched_loads)
     for eid, f in fed.items():
         rules.setdefault(eid, config.SwitchedLoad(eid, category=f["category"], exclude=[]))
+    # Things that only say they are on, such as a TV or a computer: learned from the meter like a light,
+    # and nothing is taken out for one until its wattage is learned.
+    for eid, x in linked.items():
+        rules.setdefault(eid, config.SwitchedLoad(eid, category=x["category"], assumed_watts=0.0, exclude=[]))
     history = ha.on_off_history(sorted(rules), start - timedelta(hours=1), now)
     ledger.state.plug_steps = switches.remember(
         ledger.state.plug_steps, plug_steps(samples, history, fed, each, prev, settle)
     )
     fixed = {eid: rule.watts for eid, rule in rules.items() if rule.watts is not None}
     measured = {e: w for e, w in switches.estimate_all(ledger.state.plug_steps, fixed).items() if e in fed}
-    ledger.state.light_steps = switches.remember(
-        ledger.state.light_steps, switches.steps(samples, history, prev, settle)
+    trackers = {eid: ch for eid, ch in history.items() if eid.startswith("device_tracker.")}
+    near = {eid: ch for eid, ch in history.items() if eid not in trackers}
+    new_steps = switches.steps(samples, near, prev, settle) + switches.steps(
+        samples, trackers, prev, settle, TRACKER_SIDE
     )
+    ledger.state.light_steps = switches.remember(ledger.state.light_steps, sorted(new_steps, key=lambda o: o["t"]))
     # The meter still steps when a fed light switches, so its wattage is known when fitting the others.
     watts = {**switches.estimate_all(ledger.state.light_steps, {**measured, **fixed}), **measured, **fixed}
     watts = {eid: w for eid, w in watts.items() if eid in rules and w}
     rooms = devices.rooms() if devices is not None else {}
     ledger.state.lights = {
         eid: {
-            "name": getattr(ha, "names", {}).get(eid, eid),
+            "name": (linked.get(eid) or {}).get("name") or getattr(ha, "names", {}).get(eid, eid),
             "watts": round(watts.get(eid, rule.assumed_watts), 1),
             "source": source(eid, fixed, measured, watts),
             **({"room": rooms[eid]} if eid in rooms else {}),
             **({"plug": fed[eid]["plug_name"], "counted_in": fed[eid]["category"]} if eid in fed else {}),
+            **({"signal": True, "counted_in": linked[eid]["category"]} if eid in linked and eid not in fed else {}),
         }
         for eid, rule in rules.items()
-        if rule.category == "lighting" or eid in fed
+        if rule.category == "lighting" or eid in fed or eid in linked
     }
     on = {eid: switches.intervals(ch, now) for eid, ch in history.items()}
     category = {eid: rule.category for eid, rule in rules.items()}
@@ -211,7 +223,8 @@ def cycle(
         ledger.state.floor_w = floor if prev is None else 0.9 * prev + 0.1 * min(floor, prev * 1.5)
 
     recent = [a for a in allocations if a.at > samples[-1].at - timedelta(minutes=5)]
-    power_now = {c: sum(a.parts.get(c, 0.0) for a in recent) / max(1, len(recent)) for c in s.categories}
+    cats = s.categories + sorted({x["category"] for x in linked.values()} - set(s.categories))
+    power_now = {c: sum(a.parts.get(c, 0.0) for a in recent) / max(1, len(recent)) for c in cats}
     # What each measured device and the whole house drew over the same five minutes, for the topology view.
     devices_now = {e: sum(x.at(a.at) for a in recent) / len(recent) for e, x in each.items()} if recent else {}
     total_now = sum(a.total for a in recent) / len(recent) if recent else None
@@ -226,7 +239,8 @@ def cycle(
             s.tariff.standing_p_per_day,
             ledger.state.floor_w or floor,
         )
-        insights.update(live_insights(day, amb, history, watts, ledger.state.light_steps))
+        lit = {eid: ch for eid, ch in history.items() if eid not in linked}  # a TV or computer isn't a light
+        insights.update(live_insights(day, amb, lit, watts, ledger.state.light_steps))
         price = outlook.price_now(rates, planned, now)
         insights.update(price)
         if phone is not None:

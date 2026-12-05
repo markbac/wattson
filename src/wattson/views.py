@@ -348,6 +348,7 @@ def lights(days: list[Day], known: dict[str, dict], full_p: float) -> list[dict]
                 "room": info.get("room"),
                 "plug": info.get("plug"),
                 "counted_in": info.get("counted_in"),
+                **({"signal": True} if info.get("signal") else {}),
                 "watts": info["watts"],
                 "source": info["source"],
                 "days": len(recent),
@@ -688,6 +689,7 @@ def history(
     tz, house = h.rates.tz, h.s.house
     elec, gas = h.meter.complete_days("electricity"), h.meter.complete_days("gas")
     temps = h.temps(now)
+    switched = lights(ledger_days, known_lights or {}, h.rates.fallback.peak_p)
     extra = {
         "battery": battery_savings(elec, h.rates),
         "full_price": full_price_year(elec, h.rates),
@@ -697,7 +699,8 @@ def history(
         "categories": categories(ledger_days),
         "category_trend": category_trend(ledger_days, h.timeline),
         "outlook": outlook or {},
-        "lights": lights(ledger_days, known_lights or {}, h.rates.fallback.peak_p),
+        "lights": [x for x in switched if not x.get("signal")],
+        "linked": [x for x in switched if x.get("signal")],
         "appliances": appliances(h),
         "devices": h.devices.view()["devices"] if h.devices else [],
         "average_p": unit_price(elec, 30),

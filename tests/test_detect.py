@@ -77,8 +77,13 @@ def test_blips_and_long_single_loads_are_not_cooking():
     assert kinds([(300, 0), (1800, 2200), (600, 0)])[0] == [(None, None)]
 
 
-def test_night_time_cycling_is_not_cooking():
+def test_night_time_cycling_is_a_heater_not_cooking():
     segs = [(300, 0)] + [(60, 1200), (120, 0)] * 6
+    assert kinds(segs, start=datetime(2026, 1, 5, 2, 0, tzinfo=UTC))[0] == [("heating", None)] * 6
+
+
+def test_night_time_cycling_too_big_for_a_heater_is_left_alone():
+    segs = [(300, 0)] + [(60, 2200), (120, 0)] * 6
     assert kinds(segs, start=datetime(2026, 1, 5, 2, 0, tzinfo=UTC))[0] == [(None, None)] * 6
 
 
@@ -106,15 +111,21 @@ def test_gap_in_readings_ends_event():
     assert all(e.seconds <= 90 for e in events)
 
 
-def test_small_heater_holding_a_temperature_is_not_cooking():
+def test_small_heater_holding_a_temperature_is_a_heater_not_cooking():
     # About 1.1 kW for a few minutes, then 50 s on and 50 s off: too small for an oven, too regular for a microwave.
     found, events = kinds([(300, 0), (240, 1100)] + [(50, 0), (50, 1100)] * 8 + [(600, 0)])
-    assert found == [(None, None)] * 9
-    assert {e.session for e in events} == {events[0].start}  # still one entry in the list
+    assert found == [("heating", None)] * 9
+    assert {e.session for e in events} == {events[0].start}  # one entry in the list
+
+
+def test_an_oil_radiator_left_on_overnight_is_a_heater():
+    # 45 s on every 4 minutes at 3 in the morning, outside cooking hours.
+    found, _ = kinds([(300, 0)] + [(45, 1100), (195, 0)] * 10, start=T0.replace(hour=3))
+    assert found == [("heating", None)] * 10
 
 
 def test_kettle_boiled_while_the_small_heater_is_on():
     cycles = [(50, 0), (50, 1100)] * 5
     found, _ = kinds([(300, 0), *cycles, (50, 0), (100, 2500), *cycles, (600, 0)])
     assert found.count(("kettle", None)) == 1
-    assert found.count((None, None)) == len(found) - 1 == 10
+    assert found.count(("heating", None)) == len(found) - 1 == 10
