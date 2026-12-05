@@ -380,3 +380,60 @@ def test_the_page_can_save_guesses(site):
     _, s, c = site
     r = c.post("/api/device", json={"estimates": [{"name": "Router", "watts": 12}]}, headers=OURS)
     assert r.status_code == 200 and r.json()["estimates"] == [{"name": "Router", "watts": 12.0}]
+
+
+# Things that only say when they are on
+
+
+def test_signal_choices_are_media_players_trackers_and_running_sensors():
+    from wattson.devices import signal_choices
+
+    entities = [
+        {"entity_id": "media_player.living_room_tv", "device_id": "d1"},
+        {"entity_id": "device_tracker.rowan_pc", "platform": "asuswrt"},
+        {"entity_id": "device_tracker.arlopc", "platform": "asuswrt", "disabled_by": "integration"},
+        {"entity_id": "device_tracker.pixel", "platform": "mobile_app"},
+        {"entity_id": "binary_sensor.nest_heating"},
+        {"entity_id": "binary_sensor.fridge_door"},
+        {"entity_id": "media_player.everywhere"},
+        {"entity_id": "sensor.tv_power"},
+    ]
+    states = [{"entity_id": e["entity_id"], "state": "off", "attributes": {}} for e in entities]
+    states[0]["attributes"]["friendly_name"] = "Living Room TV"
+    states[4]["attributes"]["device_class"] = "heat"
+    states[5]["attributes"]["device_class"] = "door"
+    states[6]["attributes"]["entity_id"] = ["media_player.living_room_tv"]  # a group
+    out = signal_choices(
+        entities, [{"id": "d1", "area_id": "lounge"}], [{"area_id": "lounge", "name": "Lounge"}], states
+    )
+    assert [(x["entity"], x["kind"], x["area"]) for x in out] == [
+        ("device_tracker.rowan_pc", "On the network", None),
+        ("binary_sensor.nest_heating", "Says when it's running", None),
+        ("media_player.living_room_tv", "TVs and speakers", "Lounge"),
+    ]
+
+
+def test_a_signal_can_be_linked_renamed_and_unlinked(tmp_path):
+    s = store(tmp_path)
+    s.set_found(s._found, {}, None, None, [{"entity": "media_player.tv", "name": "Living Room TV", "kind": "x"}])
+    s.assign({"signal": "media_player.tv", "new_category": "TV and games"})
+    assert s.signals() == {"media_player.tv": {"name": "Living Room TV", "category": "tv_and_games"}}
+    s.assign({"signal": "media_player.tv", "category": "tv_and_games", "name": "Big telly"})
+    again = DeviceStore(tmp_path / "devices.json", [], BASE_CATEGORIES)
+    assert again.signals()["media_player.tv"] == {"name": "Big telly", "category": "tv_and_games"}
+    assert again.view()["signals"] == [{"entity": "media_player.tv", "name": "Big telly", "category": "tv_and_games"}]
+    with pytest.raises(Refused, match="doesn't have"):
+        s.assign({"signal": "media_player.nope", "category": "tv_and_games"})
+    with pytest.raises(Refused, match="doesn't have"):
+        s.assign({"signal": "sensor.tv_power", "category": "tv_and_games"})
+    with pytest.raises(Refused, match="works that one out"):
+        s.assign({"signal": "media_player.tv", "new_category": "Background"})
+    s.assign({"signal": "media_player.tv", "category": None})
+    assert s.signals() == {} and s.view()["signals"] == []
+
+
+def test_the_page_can_link_a_signal(site):
+    _, s, c = site
+    s.set_found(s._found, {}, None, None, [{"entity": "device_tracker.rowan_pc", "name": "ROWAN-PC", "kind": "x"}])
+    r = c.post("/api/device", json={"signal": "device_tracker.rowan_pc", "category": "computing"}, headers=OURS)
+    assert r.status_code == 200 and r.json()["signals"][0]["entity"] == "device_tracker.rowan_pc"

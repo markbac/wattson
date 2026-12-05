@@ -37,6 +37,11 @@ STARTING_ESTIMATES = [
     {"name": "Smart bulbs and strips on standby", "watts": 8},
 ]
 FEEDABLE = re.compile(r"^(light|switch)\.[a-z0-9_]{1,100}$")
+MOST_SIGNALS = 30
+# Entities that say whether something is on without measuring it: a TV, a games console, a computer on the network.
+SIGNALABLE = re.compile(r"^(media_player|remote|device_tracker|binary_sensor)\.[a-z0-9_]{1,100}$")
+SIGNAL_CLASSES = {"power", "running", "plug", "heat"}  # binary sensors that say a thing is running
+KINDS = {"media_player": "TVs and speakers", "remote": "TVs and speakers", "device_tracker": "On the network"}
 # Worked out by Wattson from what is left over, so nothing can be put in them.
 WORKED_OUT = {"always_on", "background", "unidentified"}
 SUGGESTED = {
@@ -126,6 +131,34 @@ def switchables(entities: list[dict], devices: list[dict], areas: list[dict], st
             }
         )
     return sorted(out, key=lambda x: ((x["area"] or "~").lower(), x["name"].lower()))
+
+
+def signal_choices(entities: list[dict], devices: list[dict], areas: list[dict], states: list[dict]) -> list[dict]:
+    """What can say when an unmeasured thing is on: media players, network trackers (a computer is on while it is
+    connected), and binary sensors that say something is running. Phones tracked by their app are left out."""
+    by_id = {d["id"]: d for d in devices}
+    area = {a["area_id"]: a["name"] for a in areas}
+    state = {s["entity_id"]: s for s in states}
+    out = []
+    for e in entities:
+        eid, s = e["entity_id"], state.get(e["entity_id"])
+        if not s or e.get("disabled_by") or not SIGNALABLE.match(eid) or e.get("platform") == "mobile_app":
+            continue
+        attrs = s.get("attributes") or {}
+        domain = eid.split(".")[0]
+        if "entity_id" in attrs or (domain == "binary_sensor" and attrs.get("device_class") not in SIGNAL_CLASSES):
+            continue
+        d = by_id.get(e.get("device_id") or "") or {}
+        out.append(
+            {
+                "entity": eid,
+                "name": str(attrs.get("friendly_name") or eid).strip(),
+                "kind": KINDS.get(domain, "Says when it's running"),
+                "area": area.get(e.get("area_id") or d.get("area_id") or ""),
+                "state": s.get("state"),
+            }
+        )
+    return sorted(out, key=lambda x: (x["kind"], x["name"].lower()))
 
 
 def _is_socket(eid: str, d: dict) -> bool:
@@ -256,11 +289,15 @@ class DeviceStore:
         self._trend: dict[str, dict[str, list[list]]] = {"days": {}, "hours": {}}
         self._switchables: list[dict] = []
         self._estimates: list[dict] = [dict(x) for x in STARTING_ESTIMATES]
+        self._signals: dict[str, dict] = {}  # entity -> name and category
+        self._signal_choices: list[dict] = []
         if path.exists():
             raw = json.loads(path.read_text(encoding="utf-8"))
             self._chosen, self._labels = raw.get("devices") or {}, raw.get("categories") or {}
             if isinstance(raw.get("estimates"), list):
                 self._estimates = raw["estimates"]
+            if isinstance(raw.get("signals"), dict):
+                self._signals = raw["signals"]
 
     def loads(self) -> list[KnownLoad]:
         """Every device with a category, for the breakdown."""
@@ -288,12 +325,29 @@ class DeviceStore:
             return dict(self._labels)
 
     def set_found(
-        self, found: list[dict], used: dict[str, dict], trend: dict | None = None, lights: list[dict] | None = None
+        self,
+        found: list[dict],
+        used: dict[str, dict],
+        trend: dict | None = None,
+        lights: list[dict] | None = None,
+        signals: list[dict] | None = None,
     ) -> None:
         with self._lock:
             self._found, self._usage, self._trend = found, used, trend or {"days": {}, "hours": {}}
             if lights is not None:
                 self._switchables = lights
+            if signals is not None:
+                self._signal_choices = signals
+
+    def signals(self) -> dict[str, dict]:
+        """Entities that say when something unmeasured is on, each with its name and category."""
+        with self._lock:
+            names = {x["entity"]: x["name"] for x in self._signal_choices}
+            return {
+                e: {**x, "name": x.get("name") or names.get(e) or e}
+                for e, x in self._signals.items()
+                if x.get("category")
+            }
 
     def feeds(self) -> dict[str, dict]:
         """Each light or socket a measured device feeds: the device's entity, its category and its name.
@@ -338,6 +392,8 @@ class DeviceStore:
                 "devices": devices,
                 "switchables": list(self._switchables),
                 "estimates": [dict(x) for x in self._estimates],
+                "signals": [{"entity": e, **x} for e, x in self._signals.items()],
+                "signal_choices": list(self._signal_choices),
                 "categories": self._categories(),
                 "labels": dict(self._labels),
                 "trend": self._trend,
@@ -354,6 +410,8 @@ class DeviceStore:
             raise Refused("That isn't a change Wattson understands.")
         if "estimates" in change and "entity" not in change:
             return self._set_estimates(change["estimates"])
+        if "signal" in change and "entity" not in change:
+            return self._set_signal(change)
         with self._lock:
             found = {d["entity"]: d for d in self._found}
             device = found.get(change.get("entity"))
@@ -390,6 +448,23 @@ class DeviceStore:
             out.append({"name": name, "watts": round(float(watts), 1)})
         with self._lock:
             self._estimates = out
+            self._save()
+
+    def _set_signal(self, change: dict) -> None:
+        """Link an entity that says when something is on to a category, or unlink it with no category."""
+        eid = change["signal"]
+        with self._lock:
+            known = {x["entity"] for x in self._signal_choices}
+            if not isinstance(eid, str) or not SIGNALABLE.match(eid) or (eid not in known and eid not in self._signals):
+                raise Refused("Home Assistant doesn't have that.")
+            category, labels = self._category(change)
+            if not category:
+                self._signals.pop(eid, None)
+            else:
+                if eid not in self._signals and len(self._signals) >= MOST_SIGNALS:
+                    raise Refused(f"Up to {MOST_SIGNALS} can be linked.")
+                self._signals[eid] = {"name": _text(change.get("name")), "category": category}
+            self._labels = labels
             self._save()
 
     def _feeds(self, raw: object, plug: str) -> list[str]:
@@ -446,7 +521,12 @@ class DeviceStore:
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
-        doc = {"devices": self._chosen, "categories": self._labels, "estimates": self._estimates}
+        doc = {
+            "devices": self._chosen,
+            "categories": self._labels,
+            "estimates": self._estimates,
+            "signals": self._signals,
+        }
         tmp.write_text(json.dumps(doc, indent=1), encoding="utf-8")
         tmp.replace(self.path)
 

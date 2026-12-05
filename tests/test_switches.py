@@ -173,3 +173,20 @@ def test_home_assistant_marks_unavailable_and_skips_light_strip_segments():
     assert list(ha.switched_entities([SwitchedLoad("light.*")])) == ["light.strip"]
     assert len(ha.switched_entities([SwitchedLoad("light.*", exclude=[])])) == 3
     assert [on for _, on in ha.on_off_history(["light.strip"], m(0), m(9))["light.strip"]] == [True, None, None, False]
+
+
+def test_a_tv_playing_or_paused_and_a_computer_on_the_network_are_on():
+    t = "2026-12-02T18:00:00+00:00"
+    rows = [
+        [
+            {"entity_id": "media_player.tv", "state": s, "last_changed": t}
+            for s in ("playing", "paused", "idle", "standby", "unavailable")
+        ],
+        [{"entity_id": "device_tracker.pc", "state": s, "last_changed": t} for s in ("home", "not_home")],
+    ]
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=rows)))
+    got = HomeAssistant("http://ha", "t", client).on_off_history(
+        ["media_player.tv", "device_tracker.pc"], datetime.now(UTC), datetime.now(UTC)
+    )
+    assert [on for _, on in got["media_player.tv"]] == [True, True, True, False, None]
+    assert [on for _, on in got["device_tracker.pc"]] == [True, False]

@@ -771,6 +771,7 @@ function devicesTab() {
     grid(
       list.length ? deviceTrend() : null,
       roomsCard(list),
+      linkedCard(),
       ...[...groups.values()].map(deviceCard),
       costed.length ? card({
         wide: true,
@@ -886,6 +887,73 @@ function feedsPicker(d, save) {
   return box;
 }
 
+// Things that only say when they are on: a TV, a games console, a computer on the network. Wattson learns what
+// each draws from the meter when it switches, and counts that in the category chosen here.
+function linkedCard() {
+  const D = data.devices, linked = D.signals ?? [], choices = D.signal_choices ?? [];
+  const learned = new Map((data.history?.linked ?? []).map((x) => [x.entity, x]));
+  const named = new Map(choices.map((x) => [x.entity, x]));
+  const cats = [...D.categories].map((c) => ({ ...c, text: c.label ?? catName(c.key) })).sort((a, b) => a.text.localeCompare(b.text));
+  const status = h("p", { class: "saved", "aria-live": "polite" });
+  const catPick = (value, onchange, none) => {
+    const pick = h("select", { onchange }, h("option", { value: "" }, none), cats.map((c) => h("option", { value: c.key }, c.text)), h("option", { value: NEW }, "New category…"));
+    pick.value = value ?? "";
+    return pick;
+  };
+  async function send(body, done) {
+    status.className = "saved";
+    status.textContent = "Saving…";
+    try {
+      const r = await fetch("api/device", { method: "POST", headers: { "Content-Type": "application/json", "X-Wattson": "1" }, body: JSON.stringify(body) });
+      const answer = await r.json();
+      if (!r.ok) throw new Error(answer.error);
+      data.devices = answer;
+      ui.savedLink = done;
+      render();
+    } catch (e) {
+      status.classList.add("bad");
+      status.textContent = e instanceof TypeError || e instanceof SyntaxError ? "Couldn't reach Wattson, so nothing was saved." : e.message;
+    }
+  }
+  const category = (pick, fresh) => (pick.value === NEW ? { new_category: fresh.value.trim() } : { category: pick.value || null });
+  const rows = linked.map((x) => {
+    const fresh = h("input", { type: "text", maxLength: 40, placeholder: "Name of the new category", hidden: true, onchange: () => save() });
+    const name = h("input", { type: "text", maxLength: 40, value: x.name, placeholder: named.get(x.entity)?.name ?? x.entity, onchange: () => save() });
+    const pick = catPick(x.category, () => { fresh.hidden = pick.value !== NEW; if (pick.value === NEW) fresh.focus(); else save(); }, "Not linked");
+    const save = () => { if (pick.value !== NEW || fresh.value.trim()) send({ signal: x.entity, name: name.value, ...category(pick, fresh) }, pick.value ? "Saved. It counts from the next reading." : "Unlinked."); };
+    const l = learned.get(x.entity);
+    const said = l?.source === "learned" && l.watts > 0 ? `About ${watts(l.watts)} while on, learned from the meter. On ${num(l.hours_per_day, 1)} hours a day.` : "Still learning: it needs to switch on and off a few times while the house is quiet.";
+    const where = named.get(x.entity);
+    return h("div", { class: "device" },
+      h("div", { class: "what" }, h("b", {}, where?.name ?? x.entity), h("p", {}, [where?.kind, where?.area, said].filter(Boolean).join(" · "))),
+      h("label", {}, "What it is", name), h("label", {}, "Counted in", pick), fresh);
+  });
+  const free = choices.filter((x) => !linked.some((y) => y.entity === x.entity));
+  const kinds = new Map();
+  for (const x of free) kinds.set(x.kind, [...(kinds.get(x.kind) ?? []), x]);
+  const which = h("select", {}, h("option", { value: "" }, "Choose…"), [...kinds].map(([k, xs]) => h("optgroup", { label: k }, xs.map((x) => h("option", { value: x.entity }, x.area ? `${x.name} (${x.area})` : x.name)))));
+  const fresh = h("input", { type: "text", maxLength: 40, placeholder: "Name of the new category", hidden: true });
+  const pick = catPick("", () => { fresh.hidden = pick.value !== NEW; if (pick.value === NEW) fresh.focus(); }, "Choose…");
+  const link = () => {
+    if (!which.value) return which.focus();
+    if (!pick.value || (pick.value === NEW && !fresh.value.trim())) return (pick.value === NEW ? fresh : pick).focus();
+    send({ signal: which.value, ...category(pick, fresh) }, "Linked. Wattson starts learning it from the next reading.");
+  };
+  if (ui.savedLink) { status.textContent = ui.savedLink; ui.savedLink = null; }
+  return h("section", { class: "card wide" }, h("h3", {}, "Things that say when they're on"),
+    h("p", { class: "says" }, linked.length ? `${linked.length} linked. Each one's power is learned from the whole-house meter, so it's an estimate.` : "A TV, games console or computer that Home Assistant can see but nothing measures. Link one, and Wattson learns what it draws from the meter each time it switches, and takes that out of Background."),
+    rows,
+    free.length ? h("div", { class: "device link" }, h("div", { class: "what" }, h("b", {}, "Link another")),
+      h("label", {}, "What tells Home Assistant it's on", which), h("label", {}, "Counted in", pick), fresh,
+      h("button", { type: "button", class: "add", onclick: link }, "Link")) : h("p", { class: "empty" }, "Nothing else in Home Assistant can say when it's on."),
+    status,
+    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How this works"),
+      h("p", {}, "A TV counts as on while it's playing, paused or on its home screen. A computer counts as on while it's connected to your network, and a heating sensor while it says it's heating."),
+      h("p", {}, "Each time one switches, Wattson notes how much the meter stepped. After a few switchings it works out each one's share, the same way it learns your lights. Until then nothing is taken out for it."),
+      h("p", {}, "Computers show here once Home Assistant tracks them on your network. The router's trackers start turned off: turn on the ones for your computers in Home Assistant under the router's entities. A router notices a computer a minute or two late, so these are rougher than a TV."),
+      h("p", {}, "Put them in a category of their own, such as Gaming, so the chart can show them striped as worked out. A category that also has a measured plug is drawn solid."))));
+}
+
 const SOURCES = { learned: "Learned from the meter", set: "Set by you", assumed: "Assumed", plug: "Measured by its plug" };
 const lightSource = (x) => x.source === "plug" && x.plug ? `Measured by ${x.plug}` : SOURCES[x.source];
 
@@ -905,9 +973,21 @@ function appliancesTab() {
           h("p", {}, "Lights that always switch together share the step equally, so their total is right even if the split isn't. A light that hasn't switched enough uses an assumed wattage until then. Dimmed lights use less than shown. Costs are at the full rate."),
           h("p", {}, "A light ticked against a smart plug on the Devices tab is measured by that plug instead, which is far more exact, and counts in the plug's category rather than Lighting."),
           h("p", {}, "Only lights Home Assistant knows about are here. Ordinary bulbs on wall switches are part of the background.")))),
+      linkedUse(),
       ...list.flatMap(applianceCards),
     ),
   ];
+}
+
+function linkedUse() {
+  const xs = data.history?.linked ?? [];
+  if (!xs.length) return null;
+  return h("section", { class: "card wide" }, h("h3", {}, "Things that say when they're on"),
+    h("p", { class: "says" }, `About ${gbp(sum(xs.map((x) => x.gbp_per_year)), 0)} a year for the things linked on the Devices tab.`),
+    bars({ fmt: (v) => `${gbp(v)} a year`, items: xs.map((x) => ({ name: x.name, value: x.gbp_per_year, color: catColor(x.counted_in) })) })(),
+    table({ head: ["What", "Counted in", "On each day", "While on", "Where that comes from", "Used so far"], rows: xs.map((x) => [x.name, catName(x.counted_in), `${num(x.hours_per_day, 1)} hours`, x.watts > 0 ? watts(x.watts) : "Still learning", x.source === "learned" ? "Learned from the meter" : "Not learned yet", `${num(x.kwh, 2)} kWh`]) }),
+    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
+      h("p", {}, "The hours are exact, from Home Assistant. The power is learned from how much the whole-house meter steps when each one switches, so it's an estimate. Costs are at the full rate."))));
 }
 
 function applianceCards(a) {
