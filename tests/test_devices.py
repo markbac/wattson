@@ -159,7 +159,7 @@ def test_usage_comes_from_hourly_averages_at_the_price_paid():
 
 def test_the_next_poll_counts_a_new_category(tmp_path):
     class HA(FakeHA):
-        def known_series(self, loads, start, end):
+        def known_series(self, loads, start, end, each=None):
             self.asked = loads
             return {k.category: StepSeries([(start, 120.0)]) for k in loads}
 
@@ -298,3 +298,45 @@ def test_registries_come_in_one_connection():
 
     out = HAStats("http://ha", "t", httpx.Client(), Socket()).registries()
     assert out == (["config/entity_registry/list"], ["config/device_registry/list"], ["config/area_registry/list"])
+
+
+# Lights and sockets a plug feeds
+
+
+def test_switchables_are_lights_and_strip_sockets_with_their_rooms():
+    from wattson.devices import switchables
+
+    entities = [
+        {"entity_id": "light.deck", "device_id": "d1", "area_id": None},
+        {"entity_id": "light.deck_segment_001", "device_id": "d1"},
+        {"entity_id": "light.group", "device_id": None},
+        {"entity_id": "switch.bar_strip_switch_3", "device_id": "d2"},
+        {"entity_id": "switch.bar_strip_child_lock", "device_id": "d2"},
+        {"entity_id": "switch.tv_autoplay", "device_id": "d3"},
+    ]
+    devices = [
+        {"id": "d1", "name": "Deck", "area_id": "garden"},
+        {"id": "d2", "name": "Bar surge protector", "model": "power strip", "area_id": "bar"},
+        {"id": "d3", "name": "Bar", "model": "Sonos"},
+    ]
+    areas = [{"area_id": "garden", "name": "Garden"}, {"area_id": "bar", "name": "Bar"}]
+    states = [{"entity_id": e["entity_id"], "attributes": {"friendly_name": e["entity_id"]}} for e in entities]
+    states[2]["attributes"]["entity_id"] = ["light.deck"]
+    out = switchables(entities, devices, areas, states)
+    assert [(x["entity"], x["area"]) for x in out] == [("switch.bar_strip_switch_3", "Bar"), ("light.deck", "Garden")]
+
+
+def test_a_plug_can_feed_lights_and_keeps_them_when_renamed(tmp_path):
+    s = store(tmp_path)
+    s.set_found(s._found, {}, None, [{"entity": "light.deck", "name": "Deck", "area": "Garden"}])
+    s.assign({"entity": "sensor.s1_power", "category": "ev", "feeds": ["light.deck"]})
+    assert s.feeds() == {"light.deck": {"plug": "sensor.s1_power", "category": "ev", "plug_name": "Socket 1"}}
+    s.assign({"entity": "sensor.s1_power", "category": "ev", "name": "Garden"})
+    assert s.feeds()["light.deck"]["plug_name"] == "Garden"
+    assert {d["entity"]: d["feeds"] for d in s.view()["devices"]}["sensor.s1_power"] == ["light.deck"]
+    with pytest.raises(Refused, match="doesn't have"):
+        s.assign({"entity": "sensor.s1_power", "category": "ev", "feeds": ["light.nope"]})
+    with pytest.raises(Refused, match="another plug"):
+        s.assign({"entity": "sensor.s2_power", "category": "ev", "feeds": ["light.deck"]})
+    s.assign({"entity": "sensor.s1_power", "category": None})
+    assert s.feeds() == {}  # a device that isn't separated isn't measured

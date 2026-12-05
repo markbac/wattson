@@ -22,6 +22,8 @@ HOUR = timedelta(hours=1)
 SUFFIX = re.compile(r" (power|current consumption)$", re.I)  # says what is measured, not what it is
 MOST_TEXT = 40
 MOST_CATEGORIES = 20
+MOST_FEEDS = 30
+FEEDABLE = re.compile(r"^(light|switch)\.[a-z0-9_]{1,100}$")
 # Worked out by Wattson from what is left over, so nothing can be put in them.
 WORKED_OUT = {"always_on", "background", "unidentified"}
 SUGGESTED = {
@@ -87,6 +89,35 @@ def find(entities: list[dict], devices: list[dict], areas: list[dict], states: l
             }
         )
     return sorted(out, key=lambda x: (x["group"].lower(), x["parent"] is not None, x["label"].lower()))
+
+
+def switchables(entities: list[dict], devices: list[dict], areas: list[dict], states: list[dict]) -> list[dict]:
+    """What a measured plug can feed: every light, and every switched socket of a power strip, with its room.
+    Light strips list each segment as a light of its own, and groups list their members, so both are left out."""
+    by_id = {d["id"]: d for d in devices}
+    area = {a["area_id"]: a["name"] for a in areas}
+    state = {s["entity_id"]: s for s in states}
+    out = []
+    for e in entities:
+        eid, s = e["entity_id"], state.get(e["entity_id"])
+        if not s or e.get("disabled_by") or "_segment_" in eid or "entity_id" in (s.get("attributes") or {}):
+            continue
+        d = by_id.get(e.get("device_id") or "") or {}
+        if not (eid.startswith("light.") or (eid.startswith("switch.") and _is_socket(eid, d))):
+            continue
+        out.append(
+            {
+                "entity": eid,
+                "name": str((s.get("attributes") or {}).get("friendly_name") or eid).strip(),
+                "area": area.get(e.get("area_id") or d.get("area_id") or ""),
+            }
+        )
+    return sorted(out, key=lambda x: ((x["area"] or "~").lower(), x["name"].lower()))
+
+
+def _is_socket(eid: str, d: dict) -> bool:
+    """A switch that cuts the power to a socket, not a setting such as a strip's lights or child lock."""
+    return _is_strip(d) and bool(re.search(r"_(switch|socket|outlet|plug|channel)_?\d*$", eid))
 
 
 def _rating(e: dict) -> bool:
@@ -210,6 +241,7 @@ class DeviceStore:
         self._found: list[dict] = []
         self._usage: dict[str, dict] = {}
         self._trend: dict[str, dict[str, list[list]]] = {"days": {}, "hours": {}}
+        self._switchables: list[dict] = []
         if path.exists():
             raw = json.loads(path.read_text(encoding="utf-8"))
             self._chosen, self._labels = raw.get("devices") or {}, raw.get("categories") or {}
@@ -239,9 +271,32 @@ class DeviceStore:
         with self._lock:
             return dict(self._labels)
 
-    def set_found(self, found: list[dict], used: dict[str, dict], trend: dict | None = None) -> None:
+    def set_found(
+        self, found: list[dict], used: dict[str, dict], trend: dict | None = None, lights: list[dict] | None = None
+    ) -> None:
         with self._lock:
             self._found, self._usage, self._trend = found, used, trend or {"days": {}, "hours": {}}
+            if lights is not None:
+                self._switchables = lights
+
+    def feeds(self) -> dict[str, dict]:
+        """Each light or socket a measured device feeds: the device's entity, its category and its name.
+        Only devices with a category count: one that isn't separated is not taken out of the meter."""
+        with self._lock:
+            out = {}
+            names = {d["entity"]: d for d in self._found}
+            for e, c in self._chosen.items():
+                if not c.get("category"):
+                    continue
+                name = c.get("name") or (names.get(e) or {}).get("label") or e
+                for light in c.get("feeds") or []:
+                    out.setdefault(light, {"plug": e, "category": c["category"], "plug_name": name})
+            return out
+
+    def rooms(self) -> dict[str, str]:
+        """The room of each light and socket, as Home Assistant has it."""
+        with self._lock:
+            return {x["entity"]: x["area"] for x in self._switchables if x.get("area")}
 
     def entities(self) -> list[str]:
         with self._lock:
@@ -260,10 +315,12 @@ class DeviceStore:
                         "called": (chosen or {}).get("name") or "",
                         "from_config": chosen is None and base is not None,
                         "used": self._usage.get(d["entity"]),
+                        "feeds": list((chosen or {}).get("feeds") or []),
                     }
                 )
             return {
                 "devices": devices,
+                "switchables": list(self._switchables),
                 "categories": self._categories(),
                 "labels": dict(self._labels),
                 "trend": self._trend,
@@ -286,14 +343,31 @@ class DeviceStore:
             category, labels = self._category(change)
             if category:
                 self._check_overlap(device, found)
+            before = self._chosen.get(device["entity"]) or {}
+            feeds = self._feeds(change["feeds"], device["entity"]) if "feeds" in change else before.get("feeds") or []
             self._labels = labels
             self._chosen[device["entity"]] = {
                 "category": category,
                 "name": _text(change.get("name")),
                 "unit": device["unit"],
                 **({"full_w": device["full_w"]} if device.get("full_w") else {}),
+                **({"feeds": feeds} if feeds else {}),
             }
             self._save()
+
+    def _feeds(self, raw: object, plug: str) -> list[str]:
+        """Lights and sockets a device feeds. Each can be fed by one device only, as it is measured there."""
+        if not isinstance(raw, list) or len(raw) > MOST_FEEDS or not all(isinstance(x, str) for x in raw):
+            raise Refused(f"Choose up to {MOST_FEEDS} lights or sockets.")
+        known = {x["entity"] for x in self._switchables}
+        out = list(dict.fromkeys(raw))
+        if any(not FEEDABLE.match(x) or (known and x not in known) for x in out):
+            raise Refused("Home Assistant doesn't have one of those lights or sockets.")
+        for other, c in self._chosen.items():
+            taken = set(c.get("feeds") or []) & set(out)
+            if other != plug and taken:
+                raise Refused("One of those is already on another plug. Take it off there first.")
+        return out
 
     def _category(self, change: dict) -> tuple[str | None, dict[str, str]]:
         labels = dict(self._labels)

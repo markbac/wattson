@@ -54,8 +54,11 @@ class HomeAssistant:
                 ]
         return out
 
-    def known_series(self, loads: list[KnownLoad], start: datetime, end: datetime) -> dict[str, StepSeries]:
-        """Return one StepSeries in watts per category (loads sharing a category are summed)."""
+    def known_series(
+        self, loads: list[KnownLoad], start: datetime, end: datetime, each: dict[str, StepSeries] | None = None
+    ) -> dict[str, StepSeries]:
+        """Return one StepSeries in watts per category (loads sharing a category are summed).
+        Given ``each``, also fills it with every load's own series, by entity."""
         if not loads:
             return {}
         by_entity = self._history([k.entity_id for k in loads], start, end)
@@ -77,6 +80,8 @@ class HomeAssistant:
                     v = 0.0  # unavailable/unknown counts as zero load
                 pts.append((t, v * scale))
             grouped.setdefault(load.category, []).append(pts)
+            if each is not None and pts:
+                each[load.entity_id] = StepSeries(pts)
         return {category: sum_series(lists) for category, lists in grouped.items()}
 
     def switched_entities(self, loads: list[SwitchedLoad]) -> dict[str, SwitchedLoad]:

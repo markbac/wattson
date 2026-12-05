@@ -768,6 +768,7 @@ function devicesTab() {
     list.length ? rangeRow() : null,
     grid(
       list.length ? deviceTrend() : null,
+      roomsCard(list),
       ...[...groups.values()].map(deviceCard),
       costed.length ? card({
         wide: true,
@@ -785,6 +786,29 @@ function devicesTab() {
         h("p", {}, "For a power strip, give each socket its own category, or the whole strip one, but not both: its total already includes the sockets. A device left as Not separated is still in your bill, just not shown on its own."),
         h("p", {}, "A UPS counts everything plugged into it. If one of those things also has its own smart plug, give only one of them a category, or it is counted twice."))),
   ];
+}
+
+// Everything Wattson can put a room to: devices that measure themselves, and lights, from Home Assistant's areas.
+function roomsCard(list) {
+  const lights = data.history?.lights ?? [];
+  const rooms = new Map();
+  const at = (r) => rooms.get(r) ?? rooms.set(r, { devices: [], lights: [] }).get(r);
+  for (const d of list) if (d.area && !d.parent) at(d.area).devices.push(d);
+  for (const x of lights) if (x.room) at(x.room).lights.push(x);
+  if (!rooms.size) return null;
+  const rows = [...rooms].map(([room, r]) => {
+    const now = r.devices.filter((d) => d.watts != null);
+    const year = sum(r.devices.map((d) => d.used?.gbp_per_year ?? 0)) + sum(r.lights.filter((x) => !x.counted_in).map((x) => x.gbp_per_year ?? 0));
+    return { room, r, now: now.length ? sum(now.map((d) => d.watts)) : null, year };
+  }).sort((a, b) => b.year - a.year);
+  return card({
+    wide: true,
+    title: "By room",
+    says: `${rows[0].room} costs the most to run, about ${gbp(rows[0].year, 0)} a year.`,
+    draw: bars({ fmt: (v) => `${gbp(v, 0)} a year`, items: rows.map((x) => ({ name: x.room, value: x.year, color: "var(--c4)" })) }),
+    numbers: () => ({ head: ["Room", "Measured devices", "Using now", "Lights", "A year at this rate"], rows: rows.map((x) => [x.room, x.r.devices.map(deviceName).join(", "), x.now == null ? "" : watts(x.now), x.r.lights.map((l) => l.name).join(", "), gbp(x.year, 0)]) }),
+    how: ["Rooms are Home Assistant's areas. Set them there and they show here within the hour.", "A room's cost is its measured devices plus its smart lights. A light on a plug in another room counts where the plug is, so it isn't counted twice.", "Only what Wattson can see room by room is here: the rest of your bill has no room."],
+  });
 }
 
 function deviceCard(members) {
@@ -810,7 +834,7 @@ function deviceRow(d, whole) {
   async function save(created) {
     status.className = "saved";
     status.textContent = "Saving…";
-    const body = { entity: d.entity, name: name.value, ...(created ? { new_category: created } : { category: pick.value === NEW ? d.category : pick.value || null }) };
+    const body = { entity: d.entity, name: name.value, feeds: [...ticks.querySelectorAll("input:checked")].map((x) => x.value), ...(created ? { new_category: created } : { category: pick.value === NEW ? d.category : pick.value || null }) };
     try {
       const r = await fetch("api/device", { method: "POST", headers: { "Content-Type": "application/json", "X-Wattson": "1" }, body: JSON.stringify(body) });
       const answer = await r.json();
@@ -831,14 +855,37 @@ function deviceRow(d, whole) {
     status.textContent = d.category ? `Saved. It counts as ${catName(d.category)} from the next reading.` : "Saved. It isn't shown on its own.";
     setTimeout(() => pick.focus({ preventScroll: true }));
   }
+  const ticks = feedsPicker(d, () => save());
   const now = d.watts == null ? "Offline" : `${watts(d.watts)} now`;
   const used = d.used ? `${kwh(d.used.kwh)} and ${gbp(d.used.gbp)} in ${d.used.days >= 29 ? "30 days" : d.used.days >= 1 ? `${num(d.used.days)} day${Math.round(d.used.days) === 1 ? "" : "s"}` : "under a day"}` : "No history yet";
   return h("div", { class: "device" },
     h("div", { class: "what" }, h("b", {}, whole ? `${d.label}: the whole strip` : d.label), h("p", {}, `${now}. ${used}.${d.from_config ? " Set in config.yaml." : ""}${d.full_w ? ` The UPS reports how loaded it is, as a share of its ${num(d.full_w)} W rating, so this goes up in steps of about ${num(d.full_w / 100)} W.` : ""}`)),
-    h("label", {}, whole ? "What it's for" : "What it is", name), h("label", {}, "Category", pick), adding, status);
+    h("label", {}, whole ? "What it's for" : "What it is", name), h("label", {}, "Category", pick), adding, ticks, status);
 }
 
-const SOURCES = { learned: "Learned from the meter", set: "Set by you", assumed: "Assumed" };
+// Lights and sockets this device feeds. They are counted in its reading, so Wattson learns their wattage there
+// and doesn't take them out of the meter a second time.
+function feedsPicker(d, save) {
+  const all = data.devices.switchables ?? [];
+  const elsewhere = new Map((data.devices.devices ?? []).filter((x) => x.entity !== d.entity).flatMap((x) => (x.feeds ?? []).map((e) => [e, deviceName(x)])));
+  const mine = new Set(d.feeds ?? []);
+  const rooms = new Map();
+  for (const x of all) rooms.set(x.area ?? "No room", [...(rooms.get(x.area ?? "No room") ?? []), x]);
+  const open = mine.size > 0;
+  const box = h("details", { class: "feeds", ...(open ? { open: true } : {}) },
+    h("summary", {}, mine.size ? `Feeds ${mine.size} light${mine.size === 1 ? "" : "s"} or socket${mine.size === 1 ? "" : "s"}` : "What it feeds"),
+    !d.category ? h("p", {}, "Give it a category first: only a device that's separated is measured.") : null,
+    !all.length ? h("p", {}, "No lights or sockets found yet.") : null,
+    [...rooms].map(([room, xs]) => h("fieldset", {}, h("legend", {}, room),
+      xs.map((x) => h("label", { class: "tick" },
+        h("input", { type: "checkbox", value: x.entity, ...(mine.has(x.entity) ? { checked: true } : {}), ...(elsewhere.has(x.entity) || !d.category ? { disabled: true } : {}), onchange: save }),
+        elsewhere.has(x.entity) ? `${x.name} (on ${elsewhere.get(x.entity)})` : x.name)))),
+    h("p", {}, "Tick what's plugged in here. Wattson then learns their wattage from this plug, which sees nothing else, and counts them only once, in this device's category."));
+  return box;
+}
+
+const SOURCES = { learned: "Learned from the meter", set: "Set by you", assumed: "Assumed", plug: "Measured by its plug" };
+const lightSource = (x) => x.source === "plug" && x.plug ? `Measured by ${x.plug}` : SOURCES[x.source];
 
 function appliancesTab() {
   const H = data.history, lights = H.lights ?? [], list = H.appliances ?? [];
@@ -850,10 +897,11 @@ function appliancesTab() {
       h("section", { class: "card wide" }, h("h3", {}, "What each light costs"),
         h("p", { class: "says" }, lights.length ? `About ${gbp(total, 0)} a year for lights Home Assistant controls, going by ${lights[0].days} day${lights[0].days === 1 ? "" : "s"} of use.` : "No lights have been on since Wattson began counting."),
         lights.length ? bars({ fmt: (v) => `${gbp(v)} a year`, items: lights.map((x) => ({ name: x.name, value: x.gbp_per_year, color: "var(--c4)" })) })() : null,
-        lights.length ? table({ head: ["Light", "On each day", "Wattage", "Where that comes from", "Used so far"], rows: lights.map((x) => [x.name, `${num(x.hours_per_day, 1)} hours`, watts(x.watts), SOURCES[x.source], `${num(x.kwh, 2)} kWh`]) }) : null,
+        lights.length ? table({ head: ["Light", "Room", "On each day", "Wattage", "Where that comes from", "Used so far", "Counted in"], rows: lights.map((x) => [x.name, x.room ?? "", `${num(x.hours_per_day, 1)} hours`, watts(x.watts), lightSource(x), `${num(x.kwh, 2)} kWh`, catName(x.counted_in ?? "lighting")]) }) : null,
         h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
           h("p", {}, "The hours are exact, from Home Assistant. The wattage is an estimate: each time a light switches, the whole-house meter steps by a few watts, and after at least four switchings Wattson works out each light's share."),
           h("p", {}, "Lights that always switch together share the step equally, so their total is right even if the split isn't. A light that hasn't switched enough uses an assumed wattage until then. Dimmed lights use less than shown. Costs are at the full rate."),
+          h("p", {}, "A light ticked against a smart plug on the Devices tab is measured by that plug instead, which is far more exact, and counts in the plug's category rather than Lighting."),
           h("p", {}, "Only lights Home Assistant knows about are here. Ordinary bulbs on wall switches are part of the background.")))),
       ...list.flatMap(applianceCards),
     ),

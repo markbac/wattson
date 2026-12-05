@@ -24,6 +24,7 @@ GROUP_GAP = timedelta(seconds=30)  # changes this close together form one switch
 MAX_SPAN = timedelta(minutes=2)  # longer runs of changes can't be measured cleanly
 QUIET = timedelta(seconds=60)  # no tracked switch may change this close before or after a switching
 SIDE = (timedelta(seconds=10), timedelta(seconds=40))  # readings used either side of a switching
+PLUG_SIDE = (timedelta(seconds=15), timedelta(seconds=75))  # a smart plug reports less often than the meter
 BRIDGE = timedelta(minutes=15)  # a light unavailable for less than this, and on both sides, stayed on
 RIDGE = 1e-3  # keeps the fit solvable, and splits a step evenly between lights that always switch together
 
@@ -71,10 +72,15 @@ def _median_between(samples: Sequence[Sample], times: list[datetime], a: datetim
 
 
 def steps(
-    samples: Sequence[Sample], history: dict[str, Changes], since: datetime | None, until: datetime
+    samples: Sequence[Sample],
+    history: dict[str, Changes],
+    since: datetime | None,
+    until: datetime,
+    side: tuple[timedelta, timedelta] = SIDE,
 ) -> list[dict]:
     """Switchings that ended between ``since`` and ``until``, each as the net change of every entity
-    involved (+1 on, -1 off) and the meter's step across it."""
+    involved (+1 on, -1 off) and the meter's step across it. ``side`` is how far either side to look,
+    wider for a smart plug, which reports less often than the meter."""
     times = [s.at for s in samples]
     changes = sorted((t, eid, on) for eid, ch in history.items() for t, on in transitions(ch))
     groups: list[list[tuple[datetime, str, bool]]] = []
@@ -96,8 +102,8 @@ def steps(
         for _, eid, on in g:
             net[eid] = net.get(eid, 0) + (1 if on else -1)
         net = {eid: n for eid, n in net.items() if n}
-        before = _median_between(samples, times, first - SIDE[1], first - SIDE[0])
-        after = _median_between(samples, times, last + SIDE[0], last + SIDE[1])
+        before = _median_between(samples, times, first - side[1], first - side[0])
+        after = _median_between(samples, times, last + side[0], last + side[1])
         if net and before is not None and after is not None:
             out.append({"c": net, "w": round(after - before, 1), "t": first.isoformat()})
     return out

@@ -66,6 +66,35 @@ class WeatherBuffer:
         return max(self.readings) if self.readings else None
 
 
+def source(eid: str, fixed: dict, measured: dict, learned: dict) -> str:
+    """Where a light's wattage comes from, for the dashboard."""
+    if eid in fixed:
+        return "set"
+    if eid in measured:
+        return "plug"
+    return "learned" if eid in learned else "assumed"
+
+
+def plug_steps(
+    samples: list[Sample],
+    history: dict[str, switches.Changes],
+    fed: dict[str, dict],
+    each: dict[str, StepSeries],
+    since: datetime | None,
+    until: datetime,
+) -> list[dict]:
+    """Switchings of the lights each plug feeds, measured on that plug's own reading at the meter's times."""
+    out = []
+    for plug in {f["plug"] for f in fed.values()}:
+        series = each.get(plug)
+        if series is None:
+            continue
+        readings = [Sample(x.at, series.at(x.at)) for x in samples]
+        mine = {eid: ch for eid, ch in history.items() if (fed.get(eid) or {}).get("plug") == plug}
+        out += switches.steps(readings, mine, since, until, switches.PLUG_SIDE)
+    return sorted(out, key=lambda o: o["t"])
+
+
 def update_weather(
     tempest: Tempest | TempestListener, wbuf: WeatherBuffer, amb: Ambient, since: datetime, now: datetime
 ) -> None:
@@ -113,34 +142,50 @@ def cycle(
     planned: list[tuple[datetime, datetime]] = []
     cheap = ha.dispatches(s.house.dispatching, now, planned) if s.house.dispatching else []
 
+    fed: dict[str, dict] = {}
     if devices is not None:  # categories may have been changed on the dashboard since the last poll
         s.known_loads, s.category_labels = devices.loads(), devices.labels()
-    known = ha.known_series(s.known_loads, start - timedelta(hours=1), now)
+        fed = devices.feeds()
+    each: dict[str, StepSeries] = {}
+    known = ha.known_series(s.known_loads, start - timedelta(hours=1), now, each)
     if s.house.dispatching:
         cheap += smart_charging(s, ha, ledger, known.get("ev"), planned, start, now, tz)
         rates.set_dispatches(cheap)
 
     # Lights and other switched loads: learn each one's wattage from new switchings, then take it out.
+    # A light or socket fed by a measured plug is already in that plug's reading. It is learned from the plug,
+    # which sees nothing else, and not taken out of the meter a second time.
     rules = ha.switched_entities(s.switched_loads)
+    for eid, f in fed.items():
+        rules.setdefault(eid, config.SwitchedLoad(eid, category=f["category"], exclude=[]))
     history = ha.on_off_history(sorted(rules), start - timedelta(hours=1), now)
+    ledger.state.plug_steps = switches.remember(
+        ledger.state.plug_steps, plug_steps(samples, history, fed, each, prev, settle)
+    )
+    fixed = {eid: rule.watts for eid, rule in rules.items() if rule.watts is not None}
+    measured = {e: w for e, w in switches.estimate_all(ledger.state.plug_steps, fixed).items() if e in fed}
     ledger.state.light_steps = switches.remember(
         ledger.state.light_steps, switches.steps(samples, history, prev, settle)
     )
-    fixed = {eid: rule.watts for eid, rule in rules.items() if rule.watts is not None}
-    watts = {**switches.estimate_all(ledger.state.light_steps, fixed), **fixed}
+    # The meter still steps when a fed light switches, so its wattage is known when fitting the others.
+    watts = {**switches.estimate_all(ledger.state.light_steps, {**measured, **fixed}), **measured, **fixed}
     watts = {eid: w for eid, w in watts.items() if eid in rules and w}
+    rooms = devices.rooms() if devices is not None else {}
     ledger.state.lights = {
         eid: {
             "name": getattr(ha, "names", {}).get(eid, eid),
             "watts": round(watts.get(eid, rule.assumed_watts), 1),
-            "source": "set" if eid in fixed else "learned" if eid in watts else "assumed",
+            "source": source(eid, fixed, measured, watts),
+            **({"room": rooms[eid]} if eid in rooms else {}),
+            **({"plug": fed[eid]["plug_name"], "counted_in": fed[eid]["category"]} if eid in fed else {}),
         }
         for eid, rule in rules.items()
-        if rule.category == "lighting"
+        if rule.category == "lighting" or eid in fed
     }
     on = {eid: switches.intervals(ch, now) for eid, ch in history.items()}
     category = {eid: rule.category for eid, rule in rules.items()}
-    for cat, pts in switches.category_series(on, watts, category).items():
+    unfed = {eid: spans for eid, spans in on.items() if eid not in fed}
+    for cat, pts in switches.category_series(unfed, watts, category).items():
         known[cat] = SumSeries(known[cat], StepSeries(pts)) if cat in known else StepSeries(pts)
 
     allocations, events, floor = run(samples, known, s.always_on_w or ledger.state.floor_w, s.rules, tz)

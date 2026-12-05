@@ -36,7 +36,7 @@ class FakeHA:
     def dispatches(self, pattern, now, planned=None):
         return []
 
-    def known_series(self, loads, start, end):
+    def known_series(self, loads, start, end, each=None):
         return {}
 
     def switched_entities(self, loads):
@@ -98,3 +98,65 @@ def test_a_poll_learns_the_lamp_and_publishes_insights(tmp_path):
     assert ins["daylight_hours_today"][0] == pytest.approx(8.15, abs=0.05)  # 07:46 to 15:55
     # Today is compared with a typical day up to the last reading counted, not up to the clock.
     assert insights.call_args.args[2] == ledger.last_ts < NOW - timedelta(minutes=10)
+
+
+class PluggedHA(FakeHA):
+    """The lamp is plugged into a smart plug, which also runs a 20 W router."""
+
+    def known_series(self, loads, start, end, each=None):
+        from wattson.allocate import StepSeries
+
+        pts, t = [], start
+        while t < end:
+            pts.append((t, 20 + lamp_watts(t)))
+            t += timedelta(seconds=30)
+        series = StepSeries(pts)
+        if each is not None:
+            each["sensor.bar_1_power"] = series
+        return {"garden": series}
+
+
+class FakeDevices:
+    def loads(self):
+        from wattson.config import KnownLoad
+
+        return [KnownLoad("sensor.bar_1_power", "garden")]
+
+    def labels(self):
+        return {"garden": "Garden"}
+
+    def feeds(self):
+        return {"light.lamp": {"plug": "sensor.bar_1_power", "category": "garden", "plug_name": "Bar 1"}}
+
+    def rooms(self):
+        return {"light.lamp": "Garden"}
+
+    def upses(self):
+        return []
+
+
+def test_a_lamp_on_a_measured_plug_is_learned_there_and_counted_once(tmp_path):
+    s = Settings("k", "A-1", "http://ha", "t", "mqtt", state_dir=tmp_path, switched_loads=[SwitchedLoad("light.*")])
+    ledger = Ledger(tmp_path / "state.json", UTC)
+    pub = FakePub()
+    with mock.patch.object(main, "datetime", SimpleNamespace(now=lambda tz=None: NOW)):
+        main.cycle(
+            s,
+            FakeOctopus(),
+            PluggedHA(),
+            ledger,
+            pub,
+            Rates(s.tariff, UTC),
+            main.Buffer(),
+            Ambient(UTC, 51.5, -0.13),
+            devices=FakeDevices(),
+        )
+    assert len(ledger.state.plug_steps) >= 4
+    lamp = ledger.state.lights["light.lamp"]
+    assert lamp["watts"] == pytest.approx(60, abs=1)
+    assert lamp["source"] == "plug" and lamp["plug"] == "Bar 1" and lamp["room"] == "Garden"
+    day = pub.day
+    # The plug's reading holds the lamp, so Lighting doesn't count it again.
+    assert day.kwh.get("lighting", 0) == pytest.approx(0, abs=1e-3)
+    assert day.kwh["garden"] > 0.06 * 0.5 * 9  # the lamp, and the router on the same plug
+    assert day.switches["light.lamp"]["starts"] == 9
