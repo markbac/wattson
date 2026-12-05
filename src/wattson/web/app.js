@@ -17,6 +17,7 @@ const CATS = {
   background: ["Background", "var(--c6)", "The slow-moving rest: fridges running, pumps, TVs, computers."],
   late_night: ["Late-night load", "var(--c7)", "A large load that runs late in the evening."],
   laundry: ["Laundry", "var(--c8)", "Taken from the washing machine's own sensor."],
+  heating: ["Heaters", "var(--c1)", "A heater holding a room's temperature, such as an oil radiator: about 1.1 kW, on for under a minute every few minutes."],
   unidentified: ["Unidentified", "var(--other)", "Used, but matching none of the patterns."],
 };
 const ORDER = Object.keys(CATS);

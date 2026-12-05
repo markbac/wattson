@@ -53,7 +53,7 @@ SUGGESTED = {
     "cooking": "Cooking",
     "kettle": "Kettle",
     "ev": "Car charging",
-    "heating": "Heaters and fans",
+    "heating": "Heaters",
 }
 # Integrations whose power sensors are the whole house, or Wattson's own.
 NOT_DEVICES = {"octopus_energy"}
