@@ -25,20 +25,24 @@ function s(tag, attrs = {}, ...children) {
 
 const text = (x, y, str, cls = "axis", anchor = "middle") => s("text", { x, y, class: cls, "text-anchor": anchor }, str);
 
-// Colour. A name such as "hatch-3" is the third colour with stripes, for categories past the eight plain ones.
+// Colour. A name such as "hatch-3" is the third colour with stripes. The wider the gaps between stripes, the less
+// sure the figure: "hatch" is close stripes, "sparse" wider ones and "faint" only thin lines of colour.
 
-const isHatch = (c) => c?.startsWith("hatch-");
+export const PATTERNS = { hatch: [6, 2], sparse: [7, 4], faint: [7, 5] }; // [size, gap] in pixels
+export const isHatch = (c) => /^(hatch|sparse|faint)-\d$/.test(c ?? "");
 const svgFill = (c) => (isHatch(c) ? `url(#${c})` : c);
 /** On a line, stripes become dashes. */
-const solid = (c) => (isHatch(c) ? `var(--c${c.slice(6)})` : c);
+const solid = (c) => (isHatch(c) ? `var(--c${c.split("-")[1]})` : c);
 export function paint(el, c) {
   if (isHatch(c)) el.classList.add(c);
   else el.style.background = c;
 }
 const defs = s("svg", { width: 0, height: 0, class: "defs", "aria-hidden": "true" });
-for (let i = 1; i <= 8; i++) {
-  defs.append(s("pattern", { id: `hatch-${i}`, width: 6, height: 6, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
-    s("rect", { width: 6, height: 6, fill: `var(--c${i})` }), s("rect", { width: 2, height: 6, class: "hatch-line" })));
+for (const [kind, [size, gap]] of Object.entries(PATTERNS)) {
+  for (let i = 1; i <= 8; i++) {
+    defs.append(s("pattern", { id: `${kind}-${i}`, width: size, height: size, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
+      s("rect", { width: size, height: size, fill: `var(--c${i})` }), s("rect", { width: gap, height: size, class: "hatch-line" })));
+  }
 }
 document.body.append(defs);
 

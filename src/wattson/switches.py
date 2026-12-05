@@ -158,18 +158,15 @@ def _fit(rows: list[tuple[dict[str, int], float]]) -> dict[str, float]:
         ents.remove(worst)
 
 
-def estimate_all(store: list[dict], fixed: dict[str, float] | None = None) -> dict[str, float]:
-    """Each entity's wattage, for entities seen in at least MIN_STEPS switchings.
-    Entities with a fixed wattage are taken out of each step first. Switchings that disagree badly with
-    the fit (another appliance changed at the same moment) are dropped and the fit repeated."""
-    fixed = fixed or {}
+def _estimate(store: list[dict], fixed: dict[str, float]) -> tuple[dict[str, float], list]:
+    """The fit, and the switchings it kept."""
     rows = []
     for o in store:
         c = {e: n for e, n in o["c"].items() if e not in fixed}
         if c:
             rows.append((c, o["w"] - sum(n * fixed[e] for e, n in o["c"].items() if e in fixed)))
     if not rows:
-        return {}
+        return {}, []
     x = _fit(rows)
     for _ in range(2):
         resid = [abs(w - sum(n * x[e] for e, n in c.items())) for c, w in rows]
@@ -179,8 +176,31 @@ def estimate_all(store: list[dict], fixed: dict[str, float] | None = None) -> di
             break
         rows = kept
         x = _fit(rows)
+    return x, rows
+
+
+def estimate_all(store: list[dict], fixed: dict[str, float] | None = None) -> dict[str, float]:
+    """Each entity's wattage, for entities seen in at least MIN_STEPS switchings.
+    Entities with a fixed wattage are taken out of each step first. Switchings that disagree badly with
+    the fit (another appliance changed at the same moment) are dropped and the fit repeated."""
+    return {e: d["w"] for e, d in estimate_detail(store, fixed).items()}
+
+
+def estimate_detail(store: list[dict], fixed: dict[str, float] | None = None) -> dict[str, dict]:
+    """As ``estimate_all``, with how many switchings each figure rests on (``n``) and how far it could be out
+    (``pm``): the typical miss of the switchings it was in, shrunk by how many there were."""
+    x, rows = _estimate(store, fixed or {})
     count = Counter(e for c, _ in rows for e in c)
-    return {e: w for e, w in x.items() if count[e] >= MIN_STEPS}
+    misses: dict[str, list[float]] = {}
+    for c, w in rows:
+        miss = abs(w - sum(n * x[e] for e, n in c.items()))
+        for e in c:
+            misses.setdefault(e, []).append(miss)
+    return {
+        e: {"w": w, "n": count[e], "pm": round(1.4826 * median(misses[e]) / count[e] ** 0.5, 1)}
+        for e, w in x.items()
+        if count[e] >= MIN_STEPS
+    }
 
 
 def category_series(

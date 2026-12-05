@@ -266,6 +266,22 @@ line.base { stroke: var(--axis); }
 .hatch-6 { background: repeating-linear-gradient(45deg, var(--c6) 0 4px, var(--stripe) 4px 6px); }
 .hatch-7 { background: repeating-linear-gradient(45deg, var(--c7) 0 4px, var(--stripe) 4px 6px); }
 .hatch-8 { background: repeating-linear-gradient(45deg, var(--c8) 0 4px, var(--stripe) 4px 6px); }
+.sparse-1 { background: repeating-linear-gradient(45deg, var(--c1) 0 3px, var(--stripe) 3px 7px); }
+.sparse-2 { background: repeating-linear-gradient(45deg, var(--c2) 0 3px, var(--stripe) 3px 7px); }
+.sparse-3 { background: repeating-linear-gradient(45deg, var(--c3) 0 3px, var(--stripe) 3px 7px); }
+.sparse-4 { background: repeating-linear-gradient(45deg, var(--c4) 0 3px, var(--stripe) 3px 7px); }
+.sparse-5 { background: repeating-linear-gradient(45deg, var(--c5) 0 3px, var(--stripe) 3px 7px); }
+.sparse-6 { background: repeating-linear-gradient(45deg, var(--c6) 0 3px, var(--stripe) 3px 7px); }
+.sparse-7 { background: repeating-linear-gradient(45deg, var(--c7) 0 3px, var(--stripe) 3px 7px); }
+.sparse-8 { background: repeating-linear-gradient(45deg, var(--c8) 0 3px, var(--stripe) 3px 7px); }
+.faint-1 { background: repeating-linear-gradient(45deg, var(--c1) 0 2px, var(--stripe) 2px 7px); }
+.faint-2 { background: repeating-linear-gradient(45deg, var(--c2) 0 2px, var(--stripe) 2px 7px); }
+.faint-3 { background: repeating-linear-gradient(45deg, var(--c3) 0 2px, var(--stripe) 2px 7px); }
+.faint-4 { background: repeating-linear-gradient(45deg, var(--c4) 0 2px, var(--stripe) 2px 7px); }
+.faint-5 { background: repeating-linear-gradient(45deg, var(--c5) 0 2px, var(--stripe) 2px 7px); }
+.faint-6 { background: repeating-linear-gradient(45deg, var(--c6) 0 2px, var(--stripe) 2px 7px); }
+.faint-7 { background: repeating-linear-gradient(45deg, var(--c7) 0 2px, var(--stripe) 2px 7px); }
+.faint-8 { background: repeating-linear-gradient(45deg, var(--c8) 0 2px, var(--stripe) 2px 7px); }
 .hatch-line { fill: var(--stripe); }
 .defs { position: absolute; }
 

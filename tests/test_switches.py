@@ -190,3 +190,16 @@ def test_a_tv_playing_or_paused_and_a_computer_on_the_network_are_on():
     )
     assert [on for _, on in got["media_player.tv"]] == [True, True, True, False, None]
     assert [on for _, on in got["device_tracker.pc"]] == [True, False]
+
+
+def test_a_figure_from_noisy_switchings_is_less_sure():
+    rng = random.Random(1)
+    steady = [{"c": {"light.a": 1 if k % 2 else -1}, "w": (1 if k % 2 else -1) * 40.0} for k in range(20)]
+    noisy = [
+        {"c": {"light.b": 1 if k % 2 else -1}, "w": (1 if k % 2 else -1) * (40 + rng.uniform(-12, 12))}
+        for k in range(20)
+    ]
+    d = switches.estimate_detail(steady + noisy)
+    assert d["light.a"]["w"] == pytest.approx(40, abs=0.01) and d["light.a"]["pm"] == 0 and d["light.a"]["n"] == 20
+    assert d["light.b"]["w"] == pytest.approx(40, abs=4) and 0.5 < d["light.b"]["pm"] < 5
+    assert switches.estimate_all(steady + noisy) == {e: x["w"] for e, x in d.items()}

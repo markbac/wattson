@@ -171,7 +171,8 @@ def cycle(
         ledger.state.plug_steps, plug_steps(samples, history, fed, each, prev, settle)
     )
     fixed = {eid: rule.watts for eid, rule in rules.items() if rule.watts is not None}
-    measured = {e: w for e, w in switches.estimate_all(ledger.state.plug_steps, fixed).items() if e in fed}
+    by_plug = {e: d for e, d in switches.estimate_detail(ledger.state.plug_steps, fixed).items() if e in fed}
+    measured = {e: d["w"] for e, d in by_plug.items()}
     trackers = {eid: ch for eid, ch in history.items() if eid.startswith("device_tracker.")}
     near = {eid: ch for eid, ch in history.items() if eid not in trackers}
     new_steps = switches.steps(samples, near, prev, settle) + switches.steps(
@@ -179,14 +180,20 @@ def cycle(
     )
     ledger.state.light_steps = switches.remember(ledger.state.light_steps, sorted(new_steps, key=lambda o: o["t"]))
     # The meter still steps when a fed light switches, so its wattage is known when fitting the others.
-    watts = {**switches.estimate_all(ledger.state.light_steps, {**measured, **fixed}), **measured, **fixed}
+    by_meter = switches.estimate_detail(ledger.state.light_steps, {**measured, **fixed})
+    watts = {**{e: d["w"] for e, d in by_meter.items()}, **measured, **fixed}
     watts = {eid: w for eid, w in watts.items() if eid in rules and w}
+    # A check on learning from the meter: what it makes of each light a plug measures, if it had no plug.
+    blind = switches.estimate_all(ledger.state.light_steps, fixed) if measured else {}
+    sure = {**by_meter, **by_plug}
     rooms = devices.rooms() if devices is not None else {}
     ledger.state.lights = {
         eid: {
             "name": (linked.get(eid) or {}).get("name") or getattr(ha, "names", {}).get(eid, eid),
             "watts": round(watts.get(eid, rule.assumed_watts), 1),
             "source": source(eid, fixed, measured, watts),
+            **({"n": sure[eid]["n"], "pm": sure[eid]["pm"]} if eid in sure and eid not in fixed else {}),
+            **({"meter_watts": round(blind[eid], 1)} if eid in measured and eid in blind else {}),
             **({"room": rooms[eid]} if eid in rooms else {}),
             **({"plug": fed[eid]["plug_name"], "counted_in": fed[eid]["category"]} if eid in fed else {}),
             **({"signal": True, "counted_in": linked[eid]["category"]} if eid in linked and eid not in fed else {}),
