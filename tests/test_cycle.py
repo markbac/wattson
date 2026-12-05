@@ -170,6 +170,9 @@ def test_a_lamp_on_a_measured_plug_is_learned_there_and_counted_once(tmp_path):
     lamp = ledger.state.lights["light.lamp"]
     assert lamp["watts"] == pytest.approx(60, abs=1)
     assert lamp["source"] == "plug" and lamp["plug"] == "Bar 1" and lamp["room"] == "Garden"
+    # The meter, fitted as if there were no plug, comes to the same figure: a check on learning from the meter.
+    assert lamp["meter_watts"] == pytest.approx(60, abs=1)
+    assert lamp["n"] >= 4 and lamp["pm"] < 2
     day = pub.day
     # The plug's reading holds the lamp, so Lighting doesn't count it again.
     assert day.kwh.get("lighting", 0) == pytest.approx(0, abs=1e-3)
@@ -228,6 +231,7 @@ def test_a_linked_tv_is_learned_from_the_meter_and_counted_in_its_category(tmp_p
     assert tv["watts"] == pytest.approx(60, abs=1)
     assert tv["source"] == "learned" and tv["signal"] and tv["counted_in"] == "entertainment"
     assert tv["name"] == "Living room TV"
+    assert tv["n"] >= 4 and tv["pm"] < 2
     day = pub.day
     assert day.kwh["entertainment"] == pytest.approx(0.06 * 0.5 * 9, rel=0.05)
     assert day.kwh.get("lighting", 0) == pytest.approx(0, abs=1e-3)

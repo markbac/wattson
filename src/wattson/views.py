@@ -385,6 +385,7 @@ def lights(days: list[Day], known: dict[str, dict], full_p: float) -> list[dict]
                 "plug": info.get("plug"),
                 "counted_in": info.get("counted_in"),
                 **({"signal": True} if info.get("signal") else {}),
+                **{k: info[k] for k in ("n", "pm", "meter_watts") if k in info},
                 "watts": info["watts"],
                 "source": info["source"],
                 "days": len(recent),
