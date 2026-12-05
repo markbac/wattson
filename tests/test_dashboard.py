@@ -301,3 +301,29 @@ def test_first_poll_fills_the_day_from_memory(tmp_path):
     names = [c.args[0] for c in site.put.call_args_list]
     assert names == ["live", "days"]
     json.dumps(site.put.call_args_list[0].args[1])
+
+
+def test_unexplained_use_is_averaged_by_hour_weekdays_and_weekends_apart(tmp_path):
+    from wattson.timeline import BINS, Timeline
+    from wattson.views import unexplained_by_hour
+
+    folder = tmp_path / "days"
+    folder.mkdir()
+    for day, evening in (("2026-12-01", 900.0), ("2026-12-02", 1100.0), ("2026-12-05", 1500.0)):  # Tue, Wed, Sat
+        bg = [200.0] * BINS
+        for i in range(18 * 12, 19 * 12):
+            bg[i] = evening
+        rec = {
+            "day": day,
+            "n": [3] * BINS,
+            "w": {"background": bg, "unidentified": [50.0] * BINS},
+            "price": [None] * 48,
+        }
+        (folder / f"{day}.json").write_text(json.dumps(rec))
+    part = {"day": "2026-12-03", "n": [3] * 100 + [0] * (BINS - 100), "w": {"background": [9999.0] * BINS}, "price": []}
+    (folder / "2026-12-03.json").write_text(json.dumps(part))  # a part day is left out
+    u = unexplained_by_hour(Timeline(folder, UTC))
+    assert u["days"] == {"weekdays": 2, "weekends": 1}
+    assert u["weekdays"]["background"][18] == 1000 and u["weekdays"]["background"][3] == 200
+    assert u["weekends"]["background"][18] == 1500
+    assert u["weekdays"]["unidentified"][0] == 50

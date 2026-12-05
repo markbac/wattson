@@ -304,6 +304,42 @@ def category_trend(days: list[Day], timeline: Timeline | None) -> dict[str, list
     }
 
 
+UNEXPLAINED = ("always_on", "background", "unidentified")
+
+
+def unexplained_by_hour(timeline: Timeline | None, days: int = 30) -> dict:
+    """What nothing explains yet, as average watts in each hour of the day, weekdays and weekends apart, over the
+    last ``days`` days on record. Hours with no readings are left out of the average."""
+    if timeline is None:
+        return {}
+    sums: dict[str, list[list[float]]] = {}
+    counted = {"weekdays": 0, "weekends": 0}
+    for day in timeline.days()[-days:]:
+        raw = timeline.read(day)
+        if not raw:
+            continue
+        rec = json.loads(raw)
+        if sum(1 for n in rec["n"] if n) < 0.9 * len(rec["n"]):
+            continue  # a part day would skew the hours it has
+        kind = "weekends" if date.fromisoformat(day).weekday() >= 5 else "weekdays"
+        counted[kind] += 1
+        per = len(rec["n"]) // 24
+        for c in UNEXPLAINED:
+            w = rec["w"].get(c)
+            if w is None:
+                continue
+            acc = sums.setdefault(f"{kind}|{c}", [[0.0, 0] for _ in range(24)])
+            for i, n in enumerate(rec["n"]):
+                if n:
+                    acc[i // per][0] += w[i]
+                    acc[i // per][1] += 1
+    out: dict = {"days": counted}
+    for key, acc in sums.items():
+        kind, c = key.split("|")
+        out.setdefault(kind, {})[c] = [_r(t / n, 0) if n else None for t, n in acc]
+    return out
+
+
 def _hours(raw: bytes | None) -> list[dict]:
     """A day's five-minute steps as hours. An hour with much missing is left out."""
     if not raw:
@@ -698,6 +734,7 @@ def history(
         "week": week_shape(elec),
         "categories": categories(ledger_days),
         "category_trend": category_trend(ledger_days, h.timeline),
+        "unexplained": unexplained_by_hour(h.timeline),
         "outlook": outlook or {},
         "lights": [x for x in switched if not x.get("signal")],
         "linked": [x for x in switched if x.get("signal")],

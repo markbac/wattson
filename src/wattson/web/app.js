@@ -438,6 +438,7 @@ function electricity() {
     rangeRow(),
     grid(
       whereCard(),
+      unexplainedCard(),
       baseloadCard(),
       columnCard({
         wide: true, title: "Electricity used", days, fmt: kwh, axis: (v) => num(v),
@@ -1150,26 +1151,53 @@ const measuredCats = () => new Set((data.devices?.devices ?? []).filter((d) => d
 const guessW = () => sum((data.devices?.estimates ?? []).map((x) => x.watts));
 const GUESSED = "always_on_guessed";
 
+// How sure each category is: measured by its own sensor, learned from Home Assistant saying when something is on,
+// recognised by its pattern on the meter, or not explained at all. Less sure is drawn with wider gaps in the stripes.
+const SURE = [
+  { kind: "solid", tag: "", what: "measured" },
+  { kind: "hatch", tag: " (learned)", what: "learned from Home Assistant" },
+  { kind: "sparse", tag: " (recognised)", what: "recognised by its pattern" },
+  { kind: "faint", tag: "", what: "not explained yet" },
+];
+const PATTERNED = new Set(["kettle", "cooking", "heating", "late_night", GUESSED]);
+const learnedCats = () => new Set(["lighting", ...(data.devices?.signals ?? []).map((x) => x.category)]);
+
+function sureness(c, measured = measuredCats(), learned = learnedCats()) {
+  if (measured.has(c)) return 0;
+  if (learned.has(c)) return 1;
+  return PATTERNED.has(c) ? 2 : 3;
+}
+
 function whereSeries(cats, valueOf, guessOf) {
-  const measured = measuredCats();
-  const order = [...cats].sort((a, b) => (measured.has(b) - measured.has(a)) || byOrder(a, b));
-  let solidN = 0, stripeN = 0;
-  const colour = (c) => (measured.has(c) ? `var(--c${(solidN++ % 8) + 1})` : `hatch-${(stripeN++ % 8) + 1}`);
+  const measured = measuredCats(), learned = learnedCats();
+  const sure = (c) => sureness(c, measured, learned);
+  const order = [...cats].sort((a, b) => sure(a) - sure(b) || byOrder(a, b));
+  let n = 0;
+  const colour = (c) => { const k = SURE[sure(c)].kind, i = (n++ % 8) + 1; return k === "solid" ? `var(--c${i})` : `${k}-${i}`; };
   const out = [];
   for (const c of order) {
     if (c === "always_on" && guessW() > 0) {
-      out.push({ name: "Always-on: your guesses", color: colour(GUESSED), values: guessOf((v) => v.g) });
-      out.push({ name: "Always-on: not explained", color: colour(c), values: guessOf((v) => v.rest) });
-    } else out.push({ name: `${catName(c)}${measured.has(c) ? "" : " (worked out)"}`, color: colour(c), values: valueOf(c) });
+      out.push({ name: "Always-on: your guesses", color: colour(GUESSED), sure: 2, values: guessOf((v) => v.g) });
+      out.push({ name: "Always-on: not explained", color: colour(c), sure: 3, values: guessOf((v) => v.rest) });
+    } else out.push({ name: `${catName(c)}${SURE[sure(c)].tag}`, color: colour(c), sure: sure(c), values: valueOf(c) });
   }
   return out.filter((x) => x.values.some((v) => v > 0));
+}
+
+/** "40% measured, 10% learned from Home Assistant, ..." for the series given, the car left out. */
+function sureSays(series) {
+  const house = series.filter((x) => !x.name.startsWith(catName("ev")));
+  const all = Math.max(0.001, sum(house.map((x) => sum(x.values.map((v) => v ?? 0)))));
+  const parts = SURE.map((t, k) => [t.what, sum(house.filter((x) => x.sure === k).map((x) => sum(x.values.map((v) => v ?? 0))))]);
+  const pct = (v) => ((100 * v) / all < 1 ? "under 1%" : `${num((100 * v) / all)}%`);
+  return parts.filter(([, v]) => v > 0).map(([what, v]) => `${pct(v)} ${what}`).join(", ");
 }
 
 /** Split an always-on amount into the part your guesses cover and the rest. ``full`` is what the guesses add up to. */
 const splitOn = (on, full) => { const g = Math.min(on ?? 0, full); return { g, rest: Math.max(0, (on ?? 0) - g) }; };
 
 function whereCard() {
-  const how = ["Solid is measured by a plug or a device's own sensor, so it's exact. Striped is worked out from the whole-house meter, so it's an estimate.", `The always-on part is split in two: the guesses you keep in the baseload card below (${watts(guessW())} in all) and whatever is left.`, "On a day the car charges it dwarfs the rest. Click its name in the legend to hide it."];
+  const how = ["Solid is measured by a plug or a device's own sensor, so it's exact. The rest is worked out from the whole-house meter, and the wider the gaps in its stripes, the less sure it is.", "Close stripes are learned: Home Assistant says when the thing is on, and Wattson learned what it draws. Wider stripes are recognised by their pattern alone, such as a kettle's short burst. The faintest are not explained yet.", `The always-on part is split in two: the guesses you keep in the baseload card below (${watts(guessW())} in all) and whatever is left.`, "On a day the car charges it dwarfs the rest. Click its name in the legend to hide it."];
   const box = ui.where === "today" ? whereToday(how) : whereDays(how);
   const choice = h("div", { class: "row" }, h("div", { class: "pair", role: "group", "aria-label": "Period" },
     [["days", "Each day"], ["today", "Today, to the latest reading"]].map(([v, name]) => h("button", { type: "button", "aria-pressed": String(ui.where === v), onclick: () => { ui.where = v; render(); } }, name))));
@@ -1188,11 +1216,9 @@ function whereDays(how) {
   const hoursIn = (r) => (r.today ? Math.min(24, Math.max(0.1, (Date.parse(L.as_of) - Date.parse(`${L.day}T00:00:00`)) / 36e5)) : 24);
   const series = whereSeries(cats, (c) => rows.map((r) => r.kwh[c] ?? 0), (pick) => rows.map((r) => pick(splitOn(r.kwh.always_on, (guessW() * hoursIn(r)) / 1000))));
   const labels = rows.map((r) => (r.today ? `${longDay(r.d)} (so far)` : longDay(r.d)));
-  const house = series.filter((x) => x.name !== catName("ev"));
-  const all = sum(house.map((x) => sum(x.values))), exact = sum(house.filter((x) => !striped(x.color)).map((x) => sum(x.values)));
   return card({
     wide: true, title: TITLE, keys: series,
-    says: `Over these ${rows.length} days, ${num((100 * exact) / Math.max(0.001, all))}% of the house's use, car left out, was measured directly. The rest is worked out.`,
+    says: `Over these ${rows.length} days, the house's use, car left out, was ${sureSays(series)}.`,
     draw: columns({ labels, series, yFmt: (v) => num(v), fmt: kwh, xTicks: ticks(rows.map((r) => shortDay(r.d))), total: true }),
     numbers: () => ({ head: ["Day", ...series.map((x) => x.name)], rows: rows.map((r, i) => [labels[i], ...series.map((x) => kwh(x.values[i]))]) }),
     how,
@@ -1213,13 +1239,36 @@ function whereToday(how) {
   const series = whereSeries(new Set(Object.keys(detail.w)), (c) => detail.w[c].map((v, i) => (got(i) ? v : null)), (pick) => (detail.w.always_on ?? []).map((v, i) => (got(i) ? pick(splitOn(v, guessW())) : null)));
   return card({
     wide: true, title: TITLE, keys: series,
-    says: `${watts(Math.round(L.total_w ?? sum(Object.values(L.power))))} now. The last few minutes are still being worked out.`,
+    says: `${watts(Math.round(L.total_w ?? sum(Object.values(L.power))))} now. So far today: ${sureSays(series)}. The last few minutes are still being worked out.`,
     draw: dayStack({ labels: detail.n.map((_, i) => hhLabel(i, n)), series, price: detail.n.map((_, i) => detail.price?.[Math.floor((i * 48) / n)] ?? null), full: (data.history.tariff.full_p + data.history.tariff.cheap_p) / 2, yFmt: watts, xTicks: hourTicks(n), short: hours(n) }),
     numbers: () => ({ head: ["Time", ...series.map((x) => x.name)], rows: detail.n.map((_, i) => i).filter((i) => i % 6 === 0 && got(i)).map((i) => [hhLabel(i, n), ...series.map((x) => (x.values[i] == null ? null : watts(x.values[i])))]) }),
     how,
   });
 }
-const striped = (c) => c?.startsWith("hatch-");
+
+// When the use nothing explains yet happens, so you know when to look: the evening, the daytime at weekends.
+function unexplainedCard() {
+  const U = data.history.unexplained;
+  const both = (k) => (U?.[k]?.background ?? []).map((b, i) => (b == null ? null : b + (U[k].unidentified?.[i] ?? 0)));
+  const series = [{ name: "Weekdays", color: C.house, values: both("weekdays") }, { name: "Weekends", color: C.gas, values: both("weekends") }].filter((x) => x.values.length);
+  const enough = U?.days && U.days.weekdays + U.days.weekends >= 7 && series.length;
+  const labels = Array.from({ length: 24 }, (_, i) => `${hhLabel(i, 24)} to ${hhLabel(i + 1, 24)}`);
+  let says = null;
+  if (enough) {
+    const w = series[0].values, top = w.indexOf(Math.max(...w.filter((v) => v != null)));
+    const evening = avg(w.slice(17, 22).filter((v) => v != null)), night = avg(w.slice(1, 5).filter((v) => v != null));
+    says = `On weekdays it peaks around ${hhLabel(top, 24)}: about ${watts(Math.round(evening ?? 0))} on average from 17:00 to 22:00, against ${watts(Math.round(night ?? 0))} in the small hours.`;
+  }
+  return card({
+    wide: true, title: "When the unexplained use happens",
+    says,
+    empty: enough ? null : "This needs a week of readings.",
+    keys: series.map((x) => ({ ...x, line: true })),
+    draw: enough ? lines({ labels, series, yFmt: watts, xTicks: hourTicks(24), short: hours(24), zero: true }) : null,
+    numbers: numbersOf("From", labels.map((_, i) => hhLabel(i, 24)), series, watts),
+    how: [`Background and Unidentified added together: what Wattson can't yet put a name to, above the always-on load. The average for each hour over the last ${U?.days ? U.days.weekdays + U.days.weekends : 30} days recorded.`, "A bump that comes at the same time every day is worth chasing. Plug something in on a measuring plug, or link it on the Devices tab, and that part moves out of here."],
+  });
+}
 
 // What makes up the baseload: measured devices at their quietest, your guesses for the rest, and what's left over.
 function baseloadCard() {
