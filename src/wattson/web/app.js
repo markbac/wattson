@@ -1061,6 +1061,71 @@ function guide() {
   ];
 }
 
+// Topology: where the meter's power goes right now, as a tree. Measured devices are exact; the rest is
+// Wattson's split of the meter, so the whole thing is approximate.
+function topologyTab() {
+  const L = data.live, D = data.devices;
+  if (!L) return [intro("Where the power goes right now."), h("p", { class: "empty" }, "Waiting for the first reading.")];
+  const now = L.devices ?? {}, power = L.power ?? {}, lit = L.insights?.lights_on?.lights ?? {};
+  const names = new Map((D?.switchables ?? []).map((x) => [x.entity, x]));
+  const measured = (D?.devices ?? []).filter((d) => d.category && !(d.parent && (D.devices ?? []).some((x) => x.device === d.parent && x.category)));
+  const fedBy = new Map(measured.flatMap((d) => (d.feeds ?? []).map((e) => [e, d])));
+  const w = (d) => now[d.entity] ?? d.watts ?? 0;
+  const total = L.total_w ?? sum(Object.values(power));
+  const colour = (c) => CATS[c]?.[1] ?? (ownCats().includes(c) ? `var(--c${(ownCats().indexOf(c) % 8) + 1})` : "var(--other)");
+
+  const leaf = (entity) => {
+    const x = lit[entity], n = names.get(entity)?.name ?? entity;
+    const on = x ? x.on : null;
+    const watt = x?.on && x.watts ? x.watts : 0;
+    return { name: n, w: watt, note: on == null ? "a socket" : on ? `on${x.watts ? "" : ", wattage not learned yet"}` : "off", colour: "var(--c4)", dim: on === false };
+  };
+  const deviceNode = (d) => {
+    const kids = (d.feeds ?? []).map(leaf);
+    const used = sum(kids.map((k) => k.w));
+    if (kids.length) kids.push({ name: "Everything else on it", w: Math.max(0, w(d) - used), note: "standby, controllers, anything not ticked", colour: colour(d.category) });
+    return { name: deviceName(d), w: w(d), note: catName(d.category), colour: colour(d.category), kids };
+  };
+  const rooms = new Map();
+  for (const d of measured) rooms.set(d.area ?? "No room", [...(rooms.get(d.area ?? "No room") ?? []), d]);
+  const measuredNode = {
+    name: "Measured by their own sensors", note: "exact",
+    kids: [...rooms].map(([room, ds]) => ({ name: room, note: "room", kids: ds.map(deviceNode) })),
+  };
+  const looseLights = Object.entries(lit).filter(([e, x]) => x.on && !fedBy.has(e)).map(([e]) => leaf(e));
+  const cats = new Set(measured.map((d) => d.category));
+  const rest = Object.entries(power).filter(([c, v]) => !cats.has(c) && c !== "lighting" && v > 0).sort(([a], [b]) => byOrder(a, b));
+  const guessed = {
+    name: "Worked out from the meter", note: "approximate",
+    kids: [
+      ...(power.lighting ? [{ name: "Lights not on a measured plug", w: power.lighting, note: "learned wattages", colour: colour("lighting"), kids: looseLights }] : []),
+      ...rest.map(([c, v]) => ({ name: catName(c), w: v, note: CATS[c]?.[2] ?? "", colour: colour(c) })),
+    ],
+  };
+  const fill = (n) => { (n.kids ?? []).forEach(fill); if (n.w == null) n.w = sum((n.kids ?? []).map((k) => k.w)); return n; };
+  const root = fill({ name: "Electricity meter", w: total, note: `at ${new Date(L.as_of).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`, kids: [measuredNode, guessed] });
+  const gap = total - measuredNode.w - guessed.w;
+
+  const row = (n, depth) => h("li", { class: n.dim ? "dim" : null },
+    h("div", { class: "node" },
+      h("span", { class: "nm" }, n.name, n.note ? h("small", {}, n.note) : null),
+      h("span", { class: "tbar" }, h("span", { style: `width:${Math.min(100, (100 * n.w) / Math.max(total, 1)).toFixed(1)}%;background:${n.colour ?? "var(--axis)"}` })),
+      h("b", {}, watts(Math.round(n.w)))),
+    n.kids?.length ? h("ul", {}, n.kids.filter((k) => depth < 1 || k.w > 0 || k.note === "off" || k.note === "a socket").map((k) => row(k, depth + 1))) : null);
+
+  return [
+    intro("Where the power is going right now, from the meter down to each plug and light. Plugs are measured; the rest is Wattson's estimate, so treat it as approximate."),
+    grid(h("section", { class: "card wide" }, h("h3", {}, "Power topology"),
+      h("p", { class: "says" }, `${watts(Math.round(total))} through the meter: ${watts(Math.round(measuredNode.w))} measured directly, ${watts(Math.round(guessed.w))} worked out.`),
+      h("ul", { class: "topo" }, row(root, 0)),
+      Math.abs(gap) > 30 ? h("p", { class: "says" }, `${watts(Math.round(Math.abs(gap)))} ${gap > 0 ? "isn't" : "is more than"} accounted for: readings arrive at different moments, so the parts rarely add up exactly.`) : null,
+      h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
+        h("p", {}, "Each figure is the average of the last five minutes, the same window as the Overview."),
+        h("p", {}, "Rooms are Home Assistant's areas. Lights and sockets sit under the plug they're ticked against on the Devices tab, with what's left on that plug shown as Everything else on it."),
+        h("p", {}, "A light shows its learned wattage when it's on. A strip socket shows no figure of its own: the strip doesn't measure power."))))),
+  ];
+}
+
 // Navigation
 
 const TABS = {
@@ -1069,6 +1134,7 @@ const TABS = {
   electricity: { name: "Electricity", show: electricity },
   appliances: { name: "Appliances and lights", show: appliancesTab },
   devices: { name: "Devices", show: devicesTab },
+  topology: { name: "Topology", show: topologyTab },
   gas: { name: "Gas and heating", show: gas },
   car: { name: "Car", show: car },
   bill: { name: "Bill", show: billTab },

@@ -116,6 +116,14 @@ class PluggedHA(FakeHA):
         return {"garden": series}
 
 
+class FakeWeb:
+    def __init__(self):
+        self.put_calls = {}
+
+    def put(self, name, value):
+        self.put_calls[name] = value
+
+
 class FakeDevices:
     def loads(self):
         from wattson.config import KnownLoad
@@ -138,7 +146,7 @@ class FakeDevices:
 def test_a_lamp_on_a_measured_plug_is_learned_there_and_counted_once(tmp_path):
     s = Settings("k", "A-1", "http://ha", "t", "mqtt", state_dir=tmp_path, switched_loads=[SwitchedLoad("light.*")])
     ledger = Ledger(tmp_path / "state.json", UTC)
-    pub = FakePub()
+    pub, web = FakePub(), FakeWeb()
     with mock.patch.object(main, "datetime", SimpleNamespace(now=lambda tz=None: NOW)):
         main.cycle(
             s,
@@ -150,8 +158,12 @@ def test_a_lamp_on_a_measured_plug_is_learned_there_and_counted_once(tmp_path):
             main.Buffer(),
             Ambient(UTC, 51.5, -0.13),
             devices=FakeDevices(),
+            web=web,
         )
     assert len(ledger.state.plug_steps) >= 4
+    live = web.put_calls["live"]
+    assert live["devices"]["sensor.bar_1_power"] == pytest.approx(20, abs=1)  # the lamp is off at 20:00
+    assert live["total_w"] == pytest.approx(300, abs=1)
     lamp = ledger.state.lights["light.lamp"]
     assert lamp["watts"] == pytest.approx(60, abs=1)
     assert lamp["source"] == "plug" and lamp["plug"] == "Bar 1" and lamp["room"] == "Garden"
