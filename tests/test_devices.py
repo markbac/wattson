@@ -313,17 +313,28 @@ def test_switchables_are_lights_and_strip_sockets_with_their_rooms():
         {"entity_id": "switch.bar_strip_switch_3", "device_id": "d2"},
         {"entity_id": "switch.bar_strip_child_lock", "device_id": "d2"},
         {"entity_id": "switch.tv_autoplay", "device_id": "d3"},
+        {"entity_id": "switch.office_surge_protector_msp843p_switch_2", "device_id": "d4"},
+        {"entity_id": "switch.office_surge_protector_msp843p_do_not_disturb", "device_id": "d4"},
     ]
     devices = [
         {"id": "d1", "name": "Deck", "area_id": "garden"},
         {"id": "d2", "name": "Bar surge protector", "model": "power strip", "area_id": "bar"},
         {"id": "d3", "name": "Bar", "model": "Sonos"},
+        {"id": "d4", "name": "Office surge protector", "model": "7.0.0", "area_id": "office"},
     ]
-    areas = [{"area_id": "garden", "name": "Garden"}, {"area_id": "bar", "name": "Bar"}]
+    areas = [
+        {"area_id": "garden", "name": "Garden"},
+        {"area_id": "bar", "name": "Bar"},
+        {"area_id": "office", "name": "Office"},
+    ]
     states = [{"entity_id": e["entity_id"], "attributes": {"friendly_name": e["entity_id"]}} for e in entities]
     states[2]["attributes"]["entity_id"] = ["light.deck"]
     out = switchables(entities, devices, areas, states)
-    assert [(x["entity"], x["area"]) for x in out] == [("switch.bar_strip_switch_3", "Bar"), ("light.deck", "Garden")]
+    assert [(x["entity"], x["area"]) for x in out] == [
+        ("switch.bar_strip_switch_3", "Bar"),
+        ("light.deck", "Garden"),
+        ("switch.office_surge_protector_msp843p_switch_2", "Office"),  # a surge protector is a strip too
+    ]
 
 
 def test_a_plug_can_feed_lights_and_keeps_them_when_renamed(tmp_path):

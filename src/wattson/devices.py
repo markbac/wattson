@@ -165,7 +165,7 @@ def _measures(device: str, entities: list[dict], state: dict) -> bool:
 
 
 def _is_strip(d: dict | None) -> bool:
-    return bool(d) and bool(re.search(r"strip|socket|plug|outlet|power", f"{_name(d)} {d.get('model')}", re.I))
+    return bool(d) and bool(re.search(r"strip|socket|plug|outlet|power|surge", f"{_name(d)} {d.get('model')}", re.I))
 
 
 def usage(
