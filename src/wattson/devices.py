@@ -23,7 +23,7 @@ SUFFIX = re.compile(r" (power|current consumption)$", re.I)  # says what is meas
 MOST_TEXT = 40
 MOST_CATEGORIES = 20
 MOST_FEEDS = 30
-MOST_ESTIMATES = 20
+MOST_ESTIMATES = 40
 # A first guess at what makes up the always-on load, for a house with a lot of smart kit. Edited on the dashboard.
 STARTING_ESTIMATES = [
     {"name": "Smart speakers, displays and clocks", "watts": 35},
@@ -355,12 +355,15 @@ class DeviceStore:
         with self._lock:
             out = {}
             names = {d["entity"]: d for d in self._found}
+            called = {x["entity"]: x["name"] for x in self._switchables}
             for e, c in self._chosen.items():
                 if not c.get("category"):
                     continue
                 name = c.get("name") or (names.get(e) or {}).get("label") or e
                 for light in c.get("feeds") or []:
-                    out.setdefault(light, {"plug": e, "category": c["category"], "plug_name": name})
+                    out.setdefault(
+                        light, {"plug": e, "category": c["category"], "plug_name": name, "name": called.get(light)}
+                    )
             return out
 
     def rooms(self) -> dict[str, str]:
@@ -433,19 +436,38 @@ class DeviceStore:
             self._save()
 
     def _set_estimates(self, raw: object) -> None:
-        """What you think makes up the always-on load that nothing measures: a name and watts for each."""
+        """Things nothing measures, as you think they are: a name, watts while on, hours a day it is on (24 for
+        always on), its room, a category, and the measured plug it is on, if any. One on a measured plug is already
+        in that plug's reading, so it only says what makes the reading up and is never counted again."""
         if not isinstance(raw, list) or len(raw) > MOST_ESTIMATES:
-            raise Refused(f"Up to {MOST_ESTIMATES} guesses.")
+            raise Refused(f"Up to {MOST_ESTIMATES} estimates.")
+        with self._lock:
+            plugs = {d["entity"] for d in self._found} | set(self._chosen)
+            cats = {c["key"] for c in self._categories()}
         out = []
         for x in raw:
             if not isinstance(x, dict):
                 raise Refused("That isn't a change Wattson understands.")
-            name, watts = _text(x.get("name")), x.get("watts")
+            name, watts, hours = _text(x.get("name")), x.get("watts"), x.get("hours", 24)
             if not name:
-                raise Refused("Each guess needs a name.")
+                raise Refused("Each estimate needs a name.")
             if isinstance(watts, bool) or not isinstance(watts, int | float) or not 0 <= watts <= 5000:
                 raise Refused("Watts have to be a number from 0 to 5000.")
-            out.append({"name": name, "watts": round(float(watts), 1)})
+            if isinstance(hours, bool) or not isinstance(hours, int | float) or not 0 <= hours <= 24:
+                raise Refused("Hours a day have to be a number from 0 to 24.")
+            on, category = x.get("on") or None, x.get("category") or None
+            if on is not None and (not isinstance(on, str) or on not in plugs):
+                raise Refused("Home Assistant no longer has that plug.")
+            if category is not None and (not isinstance(category, str) or category not in cats):
+                raise Refused("That category doesn't exist.")
+            item = {"name": name, "watts": round(float(watts), 1), "hours": round(float(hours), 1)}
+            if room := _text(x.get("room")):
+                item["room"] = room
+            if category:
+                item["category"] = category
+            if on:
+                item["on"] = on
+            out.append(item)
         with self._lock:
             self._estimates = out
             self._save()

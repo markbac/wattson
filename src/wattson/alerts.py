@@ -199,7 +199,7 @@ def weekly(alerts: Alerts, costs: dict[date, dict], temps: DayTemps, now: dateti
         diff = total - sum(costs[d]["total"] for d in before)
         text += f" That is {_gbp(abs(diff))} {'more' if diff > 0 else 'less'} than the week before."
     if all(d in temps for d in week):
-        text += f" It averaged {mean(mean(temps[d]) for d in week):.0f} °C outside."
+        text += f" It averaged {round(mean(mean(temps[d]) for d in week))} °C outside."
     dear = max(week, key=lambda d: costs[d]["total"])
     text += f" {dear:%A} cost the most, at {_gbp(costs[dear]['total'])}."
     return alerts.offer("weekly", start.isoformat(), f"Your energy last week: {_gbp(total)}", text, now)

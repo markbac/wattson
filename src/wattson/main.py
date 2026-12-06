@@ -189,7 +189,9 @@ def cycle(
     rooms = devices.rooms() if devices is not None else {}
     ledger.state.lights = {
         eid: {
-            "name": (linked.get(eid) or {}).get("name") or getattr(ha, "names", {}).get(eid, eid),
+            "name": (linked.get(eid) or {}).get("name")
+            or (fed.get(eid) or {}).get("name")
+            or getattr(ha, "names", {}).get(eid, eid),
             "watts": round(watts.get(eid, rule.assumed_watts), 1),
             "source": source(eid, fixed, measured, watts),
             **({"n": sure[eid]["n"], "pm": sure[eid]["pm"]} if eid in sure and eid not in fixed else {}),

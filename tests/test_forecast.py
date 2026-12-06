@@ -273,6 +273,18 @@ def test_light_costs_use_the_best_wattage_known_now():
     assert x["gbp_per_year"] == pytest.approx(0.2 * 365 * 0.35, abs=0.01)
 
 
+def test_switched_sockets_are_not_listed_as_lights():
+    days = [
+        Day("2026-12-01", switches={e: {"on_minutes": 120.0} for e in ("light.a", "switch.strip_1", "media_player.tv")})
+    ]
+    known = {
+        "light.a": {"name": "Lamp", "watts": 20.0, "source": "learned"},
+        "switch.strip_1": {"name": "Strip socket", "watts": 9.0, "source": "assumed", "plug": "Bar 1"},
+        "media_player.tv": {"name": "TV", "watts": 90.0, "source": "learned", "signal": True},
+    }
+    assert sorted(x["entity"] for x in views.lights(days, known, 35.0)) == ["light.a", "media_player.tv"]
+
+
 def test_lights_are_relearned_from_saved_readings(tmp_path):
     spans = [(at(h), at(h, 30)) for h in range(8, 12)]
     samples = [

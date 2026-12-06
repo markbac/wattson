@@ -94,6 +94,8 @@ h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
 #fresh { margin: 0; color: var(--muted); font-size: 13px; }
 
 nav { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+/* On a narrow screen the tabs scroll sideways: fade the edge so it's plain there are more. */
+@media (max-width: 900px) { nav:not(.end) { mask-image: linear-gradient(to right, #000 85%, transparent); } }
 nav button {
   border: 0;
   background: none;
@@ -206,6 +208,7 @@ h3 + .legend, h3 + .plot { margin-top: 10px; }
 summary { cursor: pointer; color: var(--accent); width: fit-content; }
 
 .table-wrap { max-height: 340px; overflow: auto; margin-top: 8px; }
+.table-wrap.whole { max-height: none; }
 table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
 th, td { text-align: right; padding: 5px 10px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; }
 th { color: var(--ink-2); font-weight: 600; position: sticky; top: 0; background: var(--surface); }
@@ -230,8 +233,8 @@ line.base { stroke: var(--axis); }
 .scale svg { margin: 0 6px; }
 
 .bars { display: grid; gap: 7px; }
-.bar-row { display: grid; grid-template-columns: 130px 1fr; align-items: center; gap: 10px; font-size: 13.5px; }
-.bar-name { color: var(--ink-2); }
+.bar-row { display: grid; grid-template-columns: minmax(0, 170px) 1fr; align-items: center; gap: 10px; font-size: 13.5px; }
+.bar-name { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .bar-track { display: flex; align-items: center; gap: 8px; }
 .bar-fill { height: 16px; border-radius: 0 4px 4px 0; }
 .bar-value { white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -360,3 +363,25 @@ line.base { stroke: var(--axis); }
 .guess .w input { width: 100%; }
 .guessing .add { cursor: pointer; width: auto; }
 @media (max-width: 560px) { .guess { grid-template-columns: minmax(0, 1fr) 80px; } .guess .add { grid-column: 1 / -1; justify-self: start; } }
+
+/* Devices: every device in one list, and your estimates */
+.inventory td, .inventory th { text-align: left; }
+.inventory tr.section th { padding-top: 16px; font-weight: 600; color: var(--ink); border-bottom: 1px solid var(--axis); }
+.inventory tr.section small { display: block; font-weight: 400; color: var(--ink-2); font-size: 12.5px; }
+.inventory tr.sub td:first-child { padding-left: 22px; }
+.inventory tr.sub td { color: var(--ink-2); font-size: 13px; }
+.inventory td:nth-child(5), .inventory td:nth-child(6), .inventory td:nth-child(7) { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ests { display: grid; gap: 0; }
+.est { display: grid; grid-template-columns: minmax(0, 2fr) 90px 80px minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.4fr) auto; gap: 6px 10px; align-items: end; padding: 10px 0; border-top: 1px solid var(--grid); }
+.est label { display: grid; gap: 3px; font-size: 12.5px; color: var(--ink-2); }
+/* The column names show once, over the first row; the rest keep them for screen readers. */
+@media (min-width: 901px) { .est:not(:first-child) label > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .est:not(:first-child) { padding-top: 4px; } }
+.est input, .est select, #estimates .add { font: inherit; font-size: 14px; min-height: 32px; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 7px; padding: 4px 8px; width: 100%; box-sizing: border-box; }
+#estimates .add { width: auto; cursor: pointer; }
+.est .year { grid-column: 1 / -2; margin: 0; font-size: 12.5px; color: var(--ink-2); }
+.est .add { grid-row: 1; grid-column: -2; }
+@media (max-width: 900px) { .est { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .est label:first-child { grid-column: 1 / -1; } .est .year, .est .add { grid-column: auto; grid-row: auto; } }
+#plugs .group { margin-top: 14px; }
+#plugs .group h4 { margin: 0 0 2px; font-size: 15px; }
+#plugs .group h4 small { display: block; font-weight: 400; font-size: 12.5px; color: var(--ink-2); }
+.flash { outline: 2px solid var(--c1); outline-offset: 4px; border-radius: 6px; transition: outline-color 1.5s; }
