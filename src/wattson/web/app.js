@@ -29,12 +29,19 @@ const catHint = (c) => CATS[c]?.[2] ?? `Measured by ${(data.devices?.devices ?? 
 const place = (c) => (c === "unidentified" ? 999 : ORDER.includes(c) ? ORDER.indexOf(c) : 100 + ownCats().indexOf(c));
 const byOrder = (a, b) => place(a) - place(b);
 const deviceName = (d) => d.called || d.label;
+/** A device's name with its strip, if it is one socket of one: "Tapo power strip: socket 1". */
+const plugName = (d) => {
+  if (d.called || !d.parent || d.label === d.group) return deviceName(d);
+  const own = d.label.startsWith(d.group) ? d.label.slice(d.group.length).trim() : d.label;
+  return `${d.group}: ${own || d.label}`;
+};
 
 const C = { house: "var(--c1)", gas: "var(--c2)", car: "var(--c3)", fourth: "var(--c4)", grey: "var(--other)" };
 const num = (v, nd = 0) => v.toLocaleString("en-GB", { minimumFractionDigits: nd, maximumFractionDigits: nd });
 const gbp = (v, nd = Math.abs(v) >= 100 ? 0 : 2) => `${v < 0 ? "−" : ""}£${num(Math.abs(v), nd)}`;
 const gbpAxis = (v) => `£${num(v, v % 1 ? 2 : 0)}`;
 const kwh = (v) => `${num(v, Math.abs(v) >= 100 ? 0 : 1)} kWh`;
+const kwhAxis = (v) => `${num(v, v % 1 ? 1 : 0)} kWh`;
 const watts = (v) => (v >= 1000 ? `${num(v / 1000, 1)} kW` : `${num(v)} W`);
 const temp = (v) => `${num(v, v % 1 ? 1 : 0)} °C`;
 const sum = (xs) => xs.reduce((a, b) => a + (b || 0), 0);
@@ -132,7 +139,7 @@ function trendCard({ title, items, how, empty }) {
   }
   const at = [...groups.keys()];
   const series = items
-    .map((x) => ({ name: x.name, color: x.color, total: sum(shown.map((t) => x[ui.step].get(t)?.[k])), values: at.map((g) => avg(groups.get(g).map((t) => x[ui.step].get(t)?.[k]))) }))
+    .map((x) => ({ name: x.name, color: x.color, off: x.off, total: sum(shown.map((t) => x[ui.step].get(t)?.[k])), values: at.map((g) => avg(groups.get(g).map((t) => x[ui.step].get(t)?.[k]))) }))
     .filter((x) => x.values.some((v) => v != null))
     .sort((a, b) => b.total - a.total);
   const hourName = (t) => `${longDay(t.slice(0, 10))}, ${t.slice(11)}:00`;
@@ -145,10 +152,10 @@ function trendCard({ title, items, how, empty }) {
   const box = card({
     wide: true,
     title,
-    says: !ready ? null : `${k ? "Cost" : "Energy"} ${hourly ? "in each hour of the last week" : weekly ? "per day, averaged over each week" : "each day"}. ${series.length > 1 ? `${series[0].name} is the largest. Click a name to hide it and see the others closer.` : ""}`,
+    says: !ready ? null : `${series.length === 1 ? `${series[0].name}: ` : ""}${k ? "Cost" : "Energy"} ${hourly ? "in each hour of the last week" : weekly ? "per day, averaged over each week" : "each day"}. ${series.length > 1 ? (series.some((x) => x.off) ? `${series.filter((x) => x.off).map((x) => x.name).join(", ")} is hidden, as it dwarfs the rest: click its name to show it.` : `${series[0].name} is the largest. Click a name to hide it and see the others closer.`) : ""}`,
     empty: ready ? null : hourly ? "This needs a couple of hours of readings." : empty,
     keys: series.map((x) => ({ ...x, line: true })),
-    draw: ready ? lines({ labels, series, yFmt: k ? gbpAxis : (v) => num(v, v % 1 ? (v < 1 ? 2 : 1) : 0), fmt, xTicks, short, zero: true }) : null,
+    draw: ready ? lines({ labels, series, yFmt: k ? gbpAxis : (v) => `${num(v, v % 1 ? (v < 1 ? 2 : 1) : 0)} kWh`, fmt, xTicks, short, zero: true }) : null,
     numbers: numbersOf(hourly ? "Hour" : weekly ? "Week" : "Day", labels, series, fmt),
     how,
   });
@@ -172,7 +179,7 @@ function categoryTrend() {
   const cats = [...new Set([...Object.keys(days), ...Object.keys(hrs)])].filter((c) => used(days[c]) || used(hrs[c])).sort(byOrder);
   return trendCard({
     title: "Each category over time",
-    items: cats.map((c) => ({ name: catName(c), color: catColor(c), days: days[c] ?? new Map(), hours: hrs[c] ?? new Map() })),
+    items: cats.map((c) => ({ name: catName(c), color: catColor(c), off: c === "ev" && cats.length > 1, days: days[c] ?? new Map(), hours: hrs[c] ?? new Map() })),
     empty: "This needs two full days recorded by Wattson.",
     how: ["From Wattson's own record, split into categories as it happened. A gap means part of that time wasn't recorded.", "The buttons at the top choose how many days to show. Beyond about 100 days, each point is the average day of one week.", "A category starts when it was created, so moving a device into one makes Background or Always-on drop on that day."],
   });
@@ -202,8 +209,8 @@ const grid = (...xs) => h("div", { class: "grid" }, xs.flat());
 const KINDS = { watch: "Check", save: "Saving", good: "Good", info: "Insight" };
 function findings(list, links) {
   if (!list.length) return null;
-  if (links && list.length > 7) {
-    return h("div", {}, findings(list.slice(0, 6), links), h("details", { class: "more" }, h("summary", {}, `Show ${list.length - 6} more`), findings(list.slice(6), links)));
+  if (links && list.length > 5) {
+    return h("div", {}, findings(list.slice(0, 4), links), h("details", { class: "more" }, h("summary", {}, `Show ${list.length - 4} more`), findings(list.slice(4), links)));
   }
   return h("div", { class: "findings" }, list.map((f) =>
     h("article", { class: `finding ${f.kind}` }, h("span", { class: "kind" }, KINDS[f.kind]), h("h3", {}, f.title),
@@ -247,7 +254,7 @@ function overview() {
       keys: power.map(([c]) => ({ name: catName(c), color: catColor(c) })),
       draw: segments({ fmt: watts, parts: power.map(([c, w]) => ({ name: catName(c), value: w, color: catColor(c), darkText: c === "lighting" })) }),
       numbers: () => ({ head: ["Category", "Power", "Today", "Cost today"], rows: power.map(([c, w]) => [catName(c), watts(w), kwh(live.kwh[c] || 0), gbp(live.gbp[c] || 0)]) }),
-      how: ["The average of the last five minutes of meter readings, split into categories. The car, washing machine and lights are measured or known. The rest is recognised by how much power it adds, for how long, and when.", "The guide tab says what each category means."],
+      how: ["The average of the last five minutes of meter readings, split into categories. Anything on a measuring plug is exact. The rest is recognised by how much power it adds, for how long, and when.", "Always-on here is only the part of the baseload that nothing measures, so it is lower than the lowest the house drops to: the plugs' own share of that is in their categories.", "The guide tab says what each category means."],
     })) : null,
     h("h2", {}, "What stands out"),
     findings(H.findings, true) ?? h("p", { class: "empty" }, "Nothing yet. Findings appear as the data comes in."),
@@ -350,8 +357,8 @@ async function fillDay(body, day, live) {
       }),
       card({
         title: "Where the electricity went",
-        says: energy.length ? `${catName(energy[0].c)} was the largest, at ${kwh(energy[0].kwh)}.` : null,
-        draw: bars({ fmt: kwh, items: energy.map((x) => ({ name: catName(x.c), value: x.kwh, color: catColor(x.c), hint: catHint(x.c) })) }),
+        says: energy.length ? biggestSays(grouped(energy.map((x) => ({ c: x.c, value: x.kwh })), kwh), kwh) : null,
+        draw: bars({ fmt: kwh, items: grouped(energy.map((x) => ({ c: x.c, value: x.kwh })), kwh) }),
         numbers: () => ({ head: ["Category", "Used", "Cost"], rows: energy.map((x) => [catName(x.c), kwh(x.kwh), gbp(cost(x.c))]) }),
         how: ["Energy per category for the day. Categories are recognised from the pattern of use, so expect some mistakes between appliances of similar power.", "The car here comes from live readings, and the figure at the top is what Octopus billed. They can differ, most of all on days rebuilt from saved readings without the charger's own data. Trust the one at the top."],
       }),
@@ -365,7 +372,7 @@ async function fillDay(body, day, live) {
       title: `Electricity each half hour on ${longDay(day)}`,
       says: "This day was before the detailed record began, so it shows half hours from the meter.",
       keys: series,
-      draw: columns({ labels: rec.e.hh.map((_, i) => `${hhLabel(i)} to ${hhLabel(i + 1)}`), series, yFmt: (v) => num(v, 1), fmt: (v) => `${num(v, 2)} kWh`, xTicks: hourTicks(48), short: hours(48), total: true }),
+      draw: columns({ labels: rec.e.hh.map((_, i) => `${hhLabel(i)} to ${hhLabel(i + 1)}`), series, yFmt: kwhAxis, fmt: (v) => `${num(v, 2)} kWh`, xTicks: hourTicks(48), short: hours(48), total: true }),
       numbers: numbersOf("From", rec.e.hh.map((_, i) => hhLabel(i)), series, (v) => `${num(v, 2)} kWh`),
       how: rec.e.gbp == null ? (rec.e.ev_est != null ? "Octopus has no costs for this day. The car comes from the charger's own sensor." : "Octopus has no costs or car split for this day, so the car is included in the house.") : SETTLED,
     })));
@@ -375,7 +382,7 @@ async function fillDay(body, day, live) {
     out.push(grid(card({
       wide: true,
       title: "Gas each half hour",
-      draw: columns({ labels: rec.g.hh.map((_, i) => `${hhLabel(i)} to ${hhLabel(i + 1)}`), series, yFmt: (v) => num(v, 1), fmt: (v) => `${num(v, 1)} kWh`, xTicks: hourTicks(48), short: hours(48) }),
+      draw: columns({ labels: rec.g.hh.map((_, i) => `${hhLabel(i)} to ${hhLabel(i + 1)}`), series, yFmt: kwhAxis, fmt: (v) => `${num(v, 1)} kWh`, xTicks: hourTicks(48), short: hours(48) }),
       numbers: numbersOf("From", rec.g.hh.map((_, i) => hhLabel(i)), series, (v) => `${num(v, 2)} kWh`),
       how: "Each column is the boiler heating rooms or water. The gas meter reports in half hours, so Wattson can't tell heating from hot water within one.",
     })));
@@ -383,11 +390,14 @@ async function fillDay(body, day, live) {
   if (body.isConnected || ui.day === day) body.replaceChildren(...out);
 }
 
+const BLIP = 0.05; // kWh: a switch-on smaller than this is noise in a list of what came on
+const used = (e) => e.kwh ?? (e.watts * e.minutes) / 60000;
 function eventsCard(events) {
-  const list = [...events].sort((a, b) => b.start.localeCompare(a.start));
+  const all = [...events].sort((a, b) => b.start.localeCompare(a.start));
+  const list = all.filter((e) => used(e) >= BLIP), blips = all.length - list.length;
   return h("section", { class: "card" }, h("h3", {}, "Switch-ons Wattson noticed"),
-    h("p", { class: "says" }, list.length ? `${list.length} large loads came on.` : "No large loads were noticed."),
-    list.length ? table({ head: ["Time", "What", "Power", "For", "Used"], rows: list.map((e) => [clock(e.start), e.appliance ? `${catName(e.category)}: ${e.appliance}` : catName(e.category), watts(e.watts), `${num(e.minutes, e.minutes < 10 ? 1 : 0)} min`, `${num(e.kwh ?? (e.watts * e.minutes) / 60000, 2)} kWh`]) }) : null,
+    h("p", { class: "says" }, list.length ? `${list.length} large load${list.length === 1 ? "" : "s"} came on${blips ? `, plus ${blips} brief blip${blips === 1 ? "" : "s"} under ${num(BLIP, 2)} kWh, not listed` : ""}.` : blips ? `Only ${blips} brief blip${blips === 1 ? "" : "s"}, each under ${num(BLIP, 2)} kWh.` : "No large loads were noticed."),
+    list.length ? table({ head: ["Time", "What", "Power", "For", "Used"], rows: list.map((e) => [clock(e.start), e.appliance ? `${catName(e.category)}: ${e.appliance}` : catName(e.category), watts(e.watts), `${num(e.minutes, e.minutes < 10 ? 1 : 0)} min`, `${num(used(e), 2)} kWh`]) }) : null,
     h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"), h("p", {}, "Each is a jump in the whole-house reading that fits nothing already measured. The label is a best guess from its power, length and time of day. Ovens and hobs switch on and off as they cook, so a whole session is one line: its power is the average while the element was on. Only the latest 50 are kept for a day."))));
 }
 
@@ -441,12 +451,12 @@ function electricity() {
       unexplainedCard(),
       baseloadCard(),
       columnCard({
-        wide: true, title: "Electricity used", days, fmt: kwh, axis: (v) => num(v),
+        wide: true, title: "Electricity used", days, fmt: kwh, axis: kwhAxis,
         parts: [{ name: "House", color: C.house, get: (d) => d.e.kwh - (d.e.ev ?? d.e.ev_est ?? 0) }, { name: "Car", color: C.car, get: (d) => d.e.ev ?? d.e.ev_est }],
         how: [SETTLED, H.sources.electricity_costs_from && `Octopus reports the car separately from ${longDay(H.sources.electricity_costs_from)}. Before that the car comes from the charger's own sensor, where there is one. Earlier still, it is part of the house column.`].filter(Boolean),
       }),
       columnCard({
-        wide: true, title: "House electricity by price", days: split, fmt: kwh, axis: (v) => num(v),
+        wide: true, title: "House electricity by price", days: split, fmt: kwh, axis: kwhAxis,
         says: split.length ? `${num((100 * sum(split.map((d) => d.e.full_kwh))) / sum(split.map((d) => d.e.kwh - d.e.ev)))}% was at the full rate, about ${num(H.tariff.full_p / H.tariff.cheap_p, 1)} times the price of the cheap rate.` : null,
         parts: [{ name: "Full rate", color: C.house, get: (d) => d.e.full_kwh }, { name: "Cheap rate", color: C.grey, get: (d) => Math.max(0, d.e.kwh - d.e.ev - d.e.full_kwh) }],
         how: `The full rate is ${H.tariff.full_p}p and the cheap rate ${H.tariff.cheap_p}p per kWh. Cheap runs from ${H.tariff.cheap_from} to ${H.tariff.cheap_to}, plus any half hour Octopus uses to charge the car. The aim is a shorter blue part, by running things overnight.`,
@@ -454,33 +464,53 @@ function electricity() {
       heatCard(days),
       card({
         title: "Where it goes, by cost",
-        says: cats.days ? `Over the last ${cats.days} full day${cats.days === 1 ? "" : "s"} recorded by Wattson.` : null,
+        says: cats.days ? `Over the last ${cats.days} full day${cats.days === 1 ? "" : "s"} recorded by Wattson. ${biggestSays(grouped(ranked.map((c) => ({ c, value: cats.gbp[c] })), gbp), gbp, "cost the most")}` : null,
         empty: ranked.length && cats.days ? null : "This fills in after the first full day.",
-        draw: ranked.length ? bars({ fmt: gbp, items: ranked.map((c) => ({ name: catName(c), value: cats.gbp[c], color: catColor(c), hint: catHint(c) })) }) : null,
+        draw: ranked.length ? bars({ fmt: gbp, items: grouped(ranked.map((c) => ({ c, value: cats.gbp[c] })), gbp) }) : null,
         numbers: () => ({ head: ["Category", "Used", "Cost", "A year at this rate"], rows: ranked.map((c) => [catName(c), kwh(cats.kwh[c]), gbp(cats.gbp[c]), gbp((cats.gbp[c] * 365) / cats.days, 0)]) }),
-        how: ["Ranked by money, not energy, because the car's cheap kWh cost far less than the oven's full-price ones.", "Always-on and background never switch off, so small cuts there add up all year. Unidentified is real use that matched no pattern."],
+        how: ["Ranked by money, not energy, because the car's cheap kWh cost far less than the oven's full-price ones.", `${NOT_SEPARATED} is Always-on, Background and Unidentified together: what the meter used that nothing measures and no pattern explains. Move over it to see the three. Each plug you add moves its share out of here.`, "A category made recently has only a few days in this total, so it looks small next to ones that have run all month."],
       }),
+      typicalDay(recent, week),
       categoryTrend(),
       card({
-        title: "A typical day",
-        says: "Average power through the day over the last eight weeks, car left out.",
-        empty: recent.length >= 14 ? null : "This needs two weeks of readings.",
-        keys: week.map((x) => ({ ...x, line: true })),
-        draw: recent.length >= 14 ? lines({ labels: week[0].values.map((_, i) => `${hhLabel(i)} to ${hhLabel(i + 1)}`), series: week, yFmt: watts, xTicks: hourTicks(48), short: hours(48), zero: true }) : null,
-        numbers: numbersOf("From", week[0].values.map((_, i) => hhLabel(i)), week, watts),
-        how: "Peaks show when the house is busiest. Where the weekend line sits above the weekday one, people are at home. The flat part in the early hours is the always-on load.",
-      }),
-      card({
         wide: true,
-        title: "The always-on load",
-        says: base ? `Now about ${base.base_load_w} W, against ${base.usual_w} W in the four weeks before.` : null,
+        title: "The lowest the house drops to",
+        says: base ? `Now about ${base.base_load_w} W, against ${base.usual_w} W in the four weeks before. This is the baseload above.` : null,
         empty: low.labels.length > 1 ? null : "No data for this yet.",
         draw: low.labels.length > 1 ? lines({ labels: low.labels, series: [{ name: "Lowest level", color: C.house, values: low.values }], yFmt: watts, xTicks: low.xTicks, short: low.short, zero: true }) : null,
         numbers: numbersOf(low.weekly ? "Week" : "Day", low.labels, [{ name: "Lowest level", values: low.values }], watts),
-        how: ["The average of the three quietest half hours each day. It is the cost of things that never go off. The always-on category elsewhere is a little lower, because it comes from the quietest seconds instead.", "A step up that stays means something new is always on, or a fridge or freezer is struggling. A Home Assistant alert turns on when it has clearly risen for most of a week."],
+        how: ["The average of the three quietest half hours each day, plugs and all. It is the cost of things that never go off. The Always-on category elsewhere is lower, because it leaves out what the plugs measure.", "A step up that stays means something new is always on, or a fridge or freezer is struggling. A Home Assistant alert turns on when it has clearly risen for most of a week."],
       }),
     ),
   ];
+}
+
+function typicalDay(recent, week) {
+  return card({
+    title: "A typical day",
+    says: "Average power through the day over the last eight weeks, car left out.",
+    empty: recent.length >= 14 ? null : "This needs two weeks of readings.",
+    keys: week.map((x) => ({ ...x, line: true })),
+    draw: recent.length >= 14 ? lines({ labels: week[0].values.map((_, i) => `${hhLabel(i)} to ${hhLabel(i + 1)}`), series: week, yFmt: watts, xTicks: hourTicks(48), short: hours(48), zero: true }) : null,
+    numbers: numbersOf("From", week[0].values.map((_, i) => hhLabel(i)), week, watts),
+    how: "Peaks show when the house is busiest. Where the weekend line sits above the weekday one, people are at home. The flat part in the early hours is the always-on load.",
+  });
+}
+
+// Always-on, Background and Unidentified are all the meter less what Wattson can name. In a ranking they are one
+// bar, so what is known reads first; the parts are in its hint and in the numbers.
+const UNSEP = ["always_on", "background", "unidentified"];
+const NOT_SEPARATED = "Not separated yet";
+function grouped(items, fmt) {
+  const known = items.filter((x) => !UNSEP.includes(x.c));
+  const rest = items.filter((x) => UNSEP.includes(x.c) && x.value > 0);
+  const out = known.map((x) => ({ name: catName(x.c), value: x.value, color: catColor(x.c), hint: catHint(x.c) }));
+  if (rest.length) out.push({ name: NOT_SEPARATED, value: sum(rest.map((x) => x.value)), color: "var(--other)", hint: rest.map((x) => `${catName(x.c)} ${fmt(x.value)}`).join(", "), rest: true });
+  return out.sort((a, b) => b.value - a.value);
+}
+function biggestSays(items, fmt, most = "was the largest") {
+  const top = items.find((x) => !x.rest), rest = items.find((x) => x.rest);
+  return [top && `Of what Wattson can name, ${top.name} ${most}, at ${fmt(top.value)}.`, rest && `${fmt(rest.value)} isn't separated yet.`].filter(Boolean).join(" ");
 }
 
 function bucketLow(days) {
@@ -509,7 +539,7 @@ function gas() {
     rangeRow(),
     grid(
       columnCard({
-        wide: true, title: "Gas used", days, fmt: kwh, axis: (v) => num(v),
+        wide: true, title: "Gas used", days, fmt: kwh, axis: kwhAxis,
         parts: [{ name: "Used", color: C.gas, get: (d) => d.g.kwh }],
         line: days.every((d) => d.g.expected != null) || (days.length <= 100 && days.some((d) => d.g.expected != null)) ? { name: "Expected for the weather", color: "var(--ink-2)", get: (d) => d.g.expected } : null,
         how: [SETTLED, "The line is what your own past use says a day that cold should take. Columns well above it are worth a look: heating left on, a window open, or a lot of hot water."],
@@ -522,7 +552,7 @@ function gas() {
         draw: pts.length >= 14 ? scatter({
           points: pts.map((d) => ({ x: d.t[0], y: d.g.kwh, label: longDay(d.d), flag: odd.has(d.d) })),
           curve: m && ((t) => m.base + m.slope * Math.max(0, m.balance - t)),
-          xFmt: temp, yFmt: (v) => num(v), xName: "Average temperature outside", yName: "kWh of gas",
+          xFmt: temp, yFmt: kwhAxis, xName: "Average temperature outside", yName: "kWh of gas",
           colors: { point: C.gas, flag: "var(--c1)", curve: "var(--ink-2)" },
         }) : null,
         numbers: () => ({ head: ["Day", "Outside", "Gas", "Expected"], rows: [...pts].reverse().map((d) => [longDay(d.d), temp(d.t[0]), kwh(d.g.kwh), d.g.expected != null ? kwh(d.g.expected) : null]) }),
@@ -532,7 +562,7 @@ function gas() {
         title: "When the boiler runs",
         says: "Average gas in each hour of the day, over the last 30 days shown.",
         empty: days.length ? null : "No data for this yet.",
-        draw: days.length ? columns({ labels: perHour.map((_, i) => `${hhLabel(i, 24)} to ${hhLabel(i + 1, 24)}`), series: [{ name: "Gas", color: C.gas, values: perHour }], yFmt: (v) => num(v, v % 1 ? 1 : 0), fmt: (v) => `${num(v, 1)} kWh`, xTicks: hourTicks(24), short: hours(24), height: 300 }) : null,
+        draw: days.length ? columns({ labels: perHour.map((_, i) => `${hhLabel(i, 24)} to ${hhLabel(i + 1, 24)}`), series: [{ name: "Gas", color: C.gas, values: perHour }], yFmt: kwhAxis, fmt: (v) => `${num(v, 1)} kWh`, xTicks: hourTicks(24), short: hours(24), height: 300 }) : null,
         numbers: numbersOf("From", perHour.map((_, i) => hhLabel(i, 24)), [{ name: "Gas", values: perHour }], (v) => `${num(v, 1)} kWh`),
         how: "Tall columns are when the heating and hot water are working hardest. Heat put in just before everyone goes out or to bed is the easiest to cut.",
       }),
@@ -580,14 +610,14 @@ function car() {
     ),
     grid(
       columnCard({
-        wide: true, title: "Energy into the car", days, fmt: kwh, axis: (v) => num(v),
+        wide: true, title: "Energy into the car", days, fmt: kwh, axis: kwhAxis,
         parts: [{ name: "Car", color: C.car, get: (d) => d.e.ev }],
         how: ["This is what Octopus bills as car charging, taken from your charger's smart schedule. A charge that runs past midnight counts on both days.", SETTLED],
       }),
       card({
         title: "When the car charges",
         says: "Energy by hour of the day, for the period chosen above.",
-        draw: columns({ labels: perHour.map((_, i) => `${hhLabel(i, 24)} to ${hhLabel(i + 1, 24)}`), series: [{ name: "Car", color: C.car, values: perHour }], yFmt: (v) => num(v), fmt: kwh, xTicks: hourTicks(24), short: hours(24) }),
+        draw: columns({ labels: perHour.map((_, i) => `${hhLabel(i, 24)} to ${hhLabel(i + 1, 24)}`), series: [{ name: "Car", color: C.car, values: perHour }], yFmt: kwhAxis, fmt: kwh, xTicks: hourTicks(24), short: hours(24) }),
         numbers: numbersOf("From", perHour.map((_, i) => hhLabel(i, 24)), [{ name: "Car", values: perHour }], kwh),
         how: "Octopus picks the hours. Charging outside the usual cheap hours is still billed at the cheap rate when Octopus schedules it, and the rest of the house gets that rate too. That makes it a good moment to run the washing machine.",
       }),
@@ -632,7 +662,7 @@ function billTab() {
       title,
       says: then ? `${monthName(`${now.m}-01`)} used ${num(Math.abs(100 * (now[key] / then[key] - 1)))}% ${now[key] > then[key] ? "more" : "less"} than a year earlier.` : null,
       empty: list.length ? null : "No data for this yet.",
-      draw: list.length ? columns({ labels: list.map(label), series: [{ name: title, color, values: list.map((m) => m[key]) }], yFmt: (v) => num(v), fmt: (v) => `${num(v)} kWh`, xTicks: ticks(list.map((m) => monthName(`${m.m}-01`)), 7) }) : null,
+      draw: list.length ? columns({ labels: list.map(label), series: [{ name: title, color, values: list.map((m) => m[key]) }], yFmt: kwhAxis, fmt: (v) => `${num(v)} kWh`, xTicks: ticks(list.map((m) => monthName(`${m.m}-01`)), 7) }) : null,
       numbers: () => ({ head: ["Month", "Used", "Cost with standing charge"], rows: [...list].reverse().map((m) => [label(m), `${num(m[key])} kWh`, m[`${key}Gbp`] != null ? gbp(m[`${key}Gbp`]) : null]) }),
       how: "Energy rather than cost, so price changes don't hide what you changed. Costs are in the table, for months where Octopus gives them for every day.",
     });
@@ -759,74 +789,210 @@ function forecastTab() {
   ];
 }
 
+const SETTLED_DAYS = 7; // a device measured for less than this isn't stretched to a year
+const since = (d) => (d.used?.days ? (d.used.days >= 29 ? "30 days" : d.used.days >= 1 ? `${num(d.used.days)} day${Math.round(d.used.days) === 1 ? "" : "s"}` : "under a day") : null);
+
 function devicesTab() {
   const list = data.devices?.devices ?? [];
-  if (!data.devices) return [intro("Devices that measure their own power."), h("p", { class: "empty" }, "Wattson looks for these once an hour. Check back shortly.")];
+  if (!data.devices) return [intro("Every device in the house."), h("p", { class: "empty" }, "Wattson looks for these once an hour. Check back shortly.")];
   const groups = new Map();
   for (const d of list) { const k = d.parent ?? d.device ?? d.entity; groups.set(k, [...(groups.get(k) ?? []), d]); }
-  const costed = list.filter((d) => d.used?.gbp_per_year != null && d.used.kwh > 0).sort((a, b) => b.used.gbp_per_year - a.used.gbp_per_year);
+  const costed = list.filter((d) => d.used?.gbp_per_year != null && d.used.kwh > 0 && d.used.days >= SETTLED_DAYS).sort((a, b) => b.used.gbp_per_year - a.used.gbp_per_year);
+  const young = list.filter((d) => d.category && d.used && d.used.days < SETTLED_DAYS);
   return [
-    intro("Every plug, socket and appliance in Home Assistant that measures its own power. Say what each one is and choose its category, and Wattson takes it out of the guesswork and counts it exactly."),
+    intro("Everything in the house that uses electricity, in one place: what each plug measures, what Wattson learns from the meter, and your own estimates for the rest. Add an estimate for anything nothing measures, and say which plug it's on if a plug already measures it."),
     about("devices"),
-    !list.length ? h("p", { class: "empty" }, "None found. A device appears here once Home Assistant has a power sensor for it, in W or kW.") : null,
+    grid(
+      inventoryCard(),
+      estimatesCard(),
+      list.length ? plugsCard([...groups.values()]) : h("section", { class: "card wide" }, h("h3", {}, "Plugs and sensors"), h("p", { class: "empty" }, "None found. A device appears here once Home Assistant has a power sensor for it, in W or kW.")),
+      linkedCard(),
+      sparePlugCard(),
+    ),
+    list.length ? h("h2", {}, "Over time") : null,
     list.length ? rangeRow() : null,
     grid(
       list.length ? deviceTrend() : null,
       roomsCard(list),
-      linkedCard(),
-      sparePlugCard(),
-      ...[...groups.values()].map(deviceCard),
       costed.length ? card({
         wide: true,
         title: "What each device costs to run",
-        says: `${deviceName(costed[0])} is the dearest, at about ${gbp(costed[0].used.gbp_per_year, 0)} a year.`,
+        says: `${deviceName(costed[0])} is the dearest, at about ${gbp(costed[0].used.gbp_per_year, 0)} a year.${young.length ? ` Measured for under ${SETTLED_DAYS} days, so not shown yet: ${young.map(deviceName).join(", ")}.` : ""}`,
         draw: bars({ fmt: (v) => `${gbp(v, 0)} a year`, items: costed.map((d) => ({ name: deviceName(d), value: d.used.gbp_per_year, color: d.category ? catColor(d.category) : "var(--other)" })) }),
         numbers: () => ({ head: ["Device", "Category", "Used in 30 days", "Cost", "A year at this rate", "In its quietest hours"], rows: costed.map((d) => [deviceName(d), d.category ? catName(d.category) : "Not separated", kwh(d.used.kwh), gbp(d.used.gbp), gbp(d.used.gbp_per_year, 0), d.used.idle_w != null ? watts(d.used.idle_w) : null]) }),
-        how: "From Home Assistant's hourly record of the last 30 days, at the price you paid in each hour. A device measured for only a few days is stretched to a year, so give it a week or two to settle.",
+        how: `From Home Assistant's hourly record of the last 30 days, at the price you paid in each hour. A device needs ${SETTLED_DAYS} days of readings before it is stretched to a year.`,
       }) : null,
     ),
-    h("section", { class: "card after" }, h("h3", {}, "How this works"),
-      h("div", { class: "prose" },
-        h("p", {}, "A device with a category is measured, so Wattson subtracts it before working out the rest. That makes the other categories more accurate too: most of what you separate here comes out of Background and Always-on."),
-        h("p", {}, "Changes count from the next reading, within about five minutes. Days already recorded stay as they were. Each category you add also gets its own power, energy and cost sensors in Home Assistant."),
-        h("p", {}, "For a power strip, give each socket its own category, or the whole strip one, but not both: its total already includes the sockets. A device left as Not separated is still in your bill, just not shown on its own."),
-        h("p", {}, "A UPS counts everything plugged into it. If one of those things also has its own smart plug, give only one of them a category, or it is counted twice."))),
   ];
+}
+
+// Every device in one list: measured ones with what's on them, learned ones, and your estimates.
+function inventoryCard() {
+  const D = data.devices, H = data.history;
+  const devs = D.devices ?? [];
+  const lights = new Map([...(H.lights ?? []), ...(H.linked ?? [])].map((x) => [x.entity, x]));
+  const names = new Map((D.switchables ?? []).map((x) => [x.entity, x.name]));
+  const est = estimates().map((x, i) => ({ ...x, i }));
+  const edit = (id) => h("button", { type: "button", class: "go", onclick: () => openEditor(id) }, "Edit");
+  const yearOf = (v) => (v == null ? "" : `${gbp(v, 0)}`);
+  const rows = [];
+  const section = (title, note) => rows.push({ section: title, note });
+  const estRow = (x, sub) => rows.push({ sub, what: x.name, room: x.room, cat: x.category ? catName(x.category) : sub ? "" : "Not separated", how: sub ? "Your estimate, inside the plug's figure" : "Your estimate", power: watts(x.watts), hours: x.hours >= 24 ? "All day" : `${num(x.hours, 1)} h`, year: sub ? "" : yearOf(perYear(x.watts, x.hours)), edit: edit(`est-${x.i}`) });
+  const lightRow = (e, sub) => {
+    const x = lights.get(e);
+    rows.push({ sub, what: x?.name ?? names.get(e) ?? e, room: x?.room, cat: x?.counted_in ? catName(x.counted_in) : x ? catName("lighting") : "", how: !x ? (e.startsWith("switch.") ? "A socket the plug feeds" : "Not on yet") : x.source === "plug" ? "Learned from its plug" : x.watts > 0 ? lightSource(x) : "Still learning", power: x && x.watts > 0 ? wattsPm(x) : "", hours: x ? `${num(x.hours_per_day, 1)} h` : "", year: sub || !x ? "" : yearOf(x.gbp_per_year), edit: null });
+  };
+
+  const top = devs.filter((d) => !d.parent || !devs.some((x) => x.device === d.parent && !x.parent && x.category));
+  section("Measured by a plug or its own sensor", "Exact. What's on a plug is part of its figure, so it isn't counted twice.");
+  for (const d of top) {
+    const n = d.used && d.used.days >= SETTLED_DAYS ? d.used.gbp_per_year : null;
+    rows.push({ what: plugName(d), room: d.area, cat: d.category ? catName(d.category) : "Not separated", how: d.category ? "Measured" : "Measured, not separated", power: d.watts == null ? "Offline" : watts(d.watts), hours: "", year: n != null ? yearOf(n) : since(d) ? `measured ${since(d)}` : "", edit: edit(`dev-${d.entity}`) });
+    for (const e of d.feeds ?? []) lightRow(e, true);
+    for (const x of est.filter((x) => x.on === d.entity)) estRow(x, true);
+  }
+  const learned = [...lights.values()].filter((x) => !x.plug);
+  if (learned.length) {
+    section("Learned from the whole-house meter", "Home Assistant says when each is on; Wattson learns what it draws from how the meter steps.");
+    for (const x of learned) rows.push({ what: x.name, room: x.room, cat: catName(x.counted_in ?? "lighting"), how: x.watts > 0 ? (x.signal ? "Learned from the meter" : lightSource(x)) : "Still learning", power: x.watts > 0 ? wattsPm(x) : "", hours: `${num(x.hours_per_day, 1)} h`, year: x.watts > 0 ? yearOf(x.gbp_per_year) : "", edit: x.signal ? edit(`sig-${x.entity}`) : null });
+  }
+  const loose = est.filter((x) => !x.on);
+  section("Your estimates", loose.length ? "Nothing measures these. They explain the part of the bill Wattson can't see; they don't change what it measures." : "None yet. Add one below for anything nothing measures.");
+  for (const x of loose) estRow(x, false);
+
+  const nMeasured = top.length, nLearned = learned.length, nEst = est.length;
+  return h("section", { class: "card wide", id: "inventory" }, h("h3", {}, "Every device"),
+    h("p", { class: "says" }, `${nMeasured + nLearned + nEst} things: ${nMeasured} measured, ${nLearned} learned from the meter and ${nEst} estimated by you${est.some((x) => x.on) ? `, ${est.filter((x) => x.on).length} of them on a measuring plug` : ""}.`),
+    h("div", { class: "table-wrap whole" }, h("table", { class: "inventory" },
+      h("thead", {}, h("tr", {}, ["What", "Room", "Counted in", "How it's known", "Power", "On a day", "A year", ""].map((x) => h("th", { scope: "col" }, x)))),
+      h("tbody", {}, rows.map((r) => (r.section
+        ? h("tr", { class: "section" }, h("th", { colspan: 8, scope: "rowgroup" }, r.section, h("small", {}, r.note)))
+        : h("tr", { class: r.sub ? "sub" : null }, [r.what, r.room ?? "", r.cat, r.how, r.power, r.hours, r.year].map((x) => h("td", {}, x ?? "")), h("td", {}, r.edit ?? ""))))))),
+    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
+      h("p", {}, "Power is what a measured device draws now, or what a learned or estimated thing draws while it's on. A year is at your average price; a device measured for less than a week shows how long it has been measured instead."),
+      h("p", {}, "Edit takes you to where that thing is set up. Lights are named in Home Assistant, so change them there."))));
+}
+
+/** Scroll to an editor further down the page, opening it if it's folded away. */
+function openEditor(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  for (let p = el; p; p = p.parentElement) if (p.tagName === "DETAILS") p.open = true;
+  el.scrollIntoView({ behavior: "smooth", block: "center" });
+  el.classList.add("flash");
+  setTimeout(() => el.classList.remove("flash"), 1600);
+  el.querySelector("input, select")?.focus({ preventScroll: true });
+}
+
+// Things nothing measures: a name, the watts while on, hours a day, room, category, and the plug it's on, if any.
+function estimatesCard() {
+  const D = data.devices;
+  const plugs = (D.devices ?? []).map((d) => ({ entity: d.entity, name: plugName(d) }));
+  const rooms = [...new Set([...(D.devices ?? []).map((d) => d.area), ...(D.switchables ?? []).map((x) => x.area), ...estimates().map((x) => x.room)].filter(Boolean))].sort();
+  const cats = [...D.categories].map((c) => ({ ...c, text: c.label ?? catName(c.key) })).sort((a, b) => a.text.localeCompare(b.text));
+  const status = h("p", { class: "saved", "aria-live": "polite" });
+  const list = h("div", { class: "ests" });
+  const roomList = h("datalist", { id: "rooms" }, rooms.map((r) => h("option", { value: r })));
+  const rowOf = (x, i) => {
+    const field = (label, el) => h("label", {}, h("span", {}, label), el);
+    const name = h("input", { type: "text", maxLength: 40, value: x.name, placeholder: "For example: Fish tank", "data-k": "name" });
+    const w = h("input", { type: "number", min: 0, max: 5000, step: 1, value: x.watts, "data-k": "watts" });
+    const hours = h("input", { type: "number", min: 0, max: 24, step: 0.5, value: x.hours ?? 24, "data-k": "hours" });
+    const room = h("input", { type: "text", maxLength: 40, value: x.room ?? "", list: "rooms", "data-k": "room" });
+    const cat = h("select", { "data-k": "category" }, h("option", { value: "" }, "Not separated"), cats.map((c) => h("option", { value: c.key }, c.text)));
+    cat.value = x.category ?? "";
+    const on = h("select", { "data-k": "on" }, h("option", { value: "" }, "Not on a measuring plug"), plugs.map((p) => h("option", { value: p.entity }, p.name)));
+    on.value = x.on ?? "";
+    const year = h("p", { class: "year" });
+    const show = () => { year.textContent = on.value ? `Part of ${plugs.find((p) => p.entity === on.value)?.name ?? "that plug"}'s figure` : `About ${gbp(perYear(+w.value || 0, Math.min(24, +hours.value || 0)), 0)} a year`; };
+    show();
+    const row = h("div", { class: "est", id: i == null ? null : `est-${i}` },
+      field("What it is", name), field("Watts while on", w), field("Hours a day", hours), field("Room", room), field("Counted in", cat), field("On a measuring plug", on), year,
+      h("button", { type: "button", class: "add", "aria-label": `Remove ${x.name || "this estimate"}`, onclick: () => { row.remove(); save(); } }, "Remove"));
+    for (const el of [name, w, hours, room, cat, on]) el.onchange = () => { show(); save(); };
+    return row;
+  };
+  list.append(...estimates().map(rowOf));
+  async function save() {
+    const rows = [...list.querySelectorAll(".est")].map((r) => {
+      const v = (k) => r.querySelector(`[data-k=${k}]`).value;
+      return { name: v("name").trim(), watts: Number(v("watts")), hours: Number(v("hours")), room: v("room").trim(), category: v("category") || null, on: v("on") || null };
+    }).filter((x) => x.name);
+    status.className = "saved";
+    status.textContent = "Saving…";
+    try {
+      const r = await fetch("api/device", { method: "POST", headers: { "Content-Type": "application/json", "X-Wattson": "1" }, body: JSON.stringify({ estimates: rows }) });
+      const answer = await r.json();
+      if (!r.ok) throw new Error(answer.error);
+      data.devices = answer;
+      ui.savedEst = "Saved.";
+      render();
+    } catch (e) {
+      status.classList.add("bad");
+      status.textContent = e instanceof TypeError || e instanceof SyntaxError ? "Couldn't reach Wattson, so nothing was saved." : e.message;
+    }
+  }
+  if (ui.savedEst) { status.textContent = ui.savedEst; ui.savedEst = null; }
+  const all = estimates(), always = alwaysOnGuesses();
+  return h("section", { class: "card wide", id: "estimates" }, h("h3", {}, "Your estimates"),
+    h("p", { class: "says" }, all.length ? `${all.length} estimate${all.length === 1 ? "" : "s"}. ${always.length} on all day and not on a plug make up ${watts(guessW())} of the baseload; ${all.filter((x) => x.on).length} are on a measuring plug, so they only say what makes up its figure.` : "Add anything nothing measures: a fish tank, the router, a heated airer. Say roughly what it draws and for how long."),
+    roomList, list,
+    h("div", { class: "row" }, h("button", { type: "button", class: "add", onclick: () => { list.append(rowOf({ name: "", watts: 0, hours: 24 })); list.lastChild.querySelector("input").focus(); } }, "Add an estimate")),
+    status,
+    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How this works"),
+      h("p", {}, "Watts while on is what it draws when it's on; Hours a day is how long that is, 24 for something always on. A plug's label, the manual or a quick search usually gives the watts."),
+      h("p", {}, "If it's plugged into something Wattson already measures, such as an office plug or the UPS, choose that plug. It's then part of that plug's reading: shown under it, and never counted again."),
+      h("p", {}, "The rest are estimates of what the meter sees but nothing names. Those on all day split up the baseload. Part-time ones are listed with their cost but don't change any chart. Once a plug measures something, remove its estimate."))));
+}
+
+// Every plug and sensor, grouped by device, with its category and what it feeds.
+function plugsCard(groups) {
+  return h("section", { class: "card wide", id: "plugs" }, h("h3", {}, "Plugs and sensors"),
+    h("p", { class: "says" }, "Say what each one is and choose its category: Wattson then takes it out of the guesswork and counts it exactly."),
+    groups.map((members) => {
+      const first = members[0], strip = members.length > 1 || first.parent;
+      const meta = [first.area, first.model, strip ? `${members.filter((d) => d.parent).length || members.length} sockets` : null].filter(Boolean).join(" · ");
+      // A lone plug is one row; a strip gets a heading over its sockets.
+      return h("div", { class: "group" }, strip ? h("h4", {}, first.group, h("small", {}, meta)) : null,
+        members.map((d) => deviceRow(d, strip && !d.parent && members.some((x) => x.parent), strip ? null : meta)));
+    }),
+    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How this works"),
+      h("p", {}, "A device with a category is measured, so Wattson subtracts it before working out the rest. That makes the other categories more accurate too: most of what you separate here comes out of Background and Always-on."),
+      h("p", {}, "Changes count from the next reading, within about five minutes. Days already recorded stay as they were. Each category you add also gets its own power, energy and cost sensors in Home Assistant."),
+      h("p", {}, "For a power strip, give each socket its own category, or the whole strip one, but not both: its total already includes the sockets. A device left as Not separated is still in your bill, just not shown on its own."),
+      h("p", {}, "A UPS counts everything plugged into it. If one of those things also has its own smart plug, give only one of them a category, or it is counted twice."))));
 }
 
 // Everything Wattson can put a room to: devices that measure themselves, and lights, from Home Assistant's areas.
 function roomsCard(list) {
   const lights = data.history?.lights ?? [];
   const rooms = new Map();
-  const at = (r) => rooms.get(r) ?? rooms.set(r, { devices: [], lights: [] }).get(r);
+  const at = (r) => rooms.get(r) ?? rooms.set(r, { devices: [], lights: [], guesses: [] }).get(r);
   for (const d of list) if (d.area && !d.parent) at(d.area).devices.push(d);
   for (const x of lights) if (x.room) at(x.room).lights.push(x);
+  for (const x of estimates()) if (x.room && !x.on) at(x.room).guesses.push(x);
   if (!rooms.size) return null;
-  const rows = [...rooms].map(([room, r]) => {
+  const settled = (d) => d.used?.gbp_per_year != null && d.used.days >= SETTLED_DAYS;
+  const all = [...rooms].map(([room, r]) => {
     const now = r.devices.filter((d) => d.watts != null);
-    const year = sum(r.devices.map((d) => d.used?.gbp_per_year ?? 0)) + sum(r.lights.filter((x) => !x.counted_in).map((x) => x.gbp_per_year ?? 0));
-    return { room, r, now: now.length ? sum(now.map((d) => d.watts)) : null, year };
+    const year = sum(r.devices.filter(settled).map((d) => d.used.gbp_per_year)) + sum(r.lights.filter((x) => !x.counted_in).map((x) => x.gbp_per_year ?? 0)) + sum(r.guesses.map((x) => perYear(x.watts, x.hours)));
+    return { room, r, now: now.length ? sum(now.map((d) => d.watts)) : null, year, young: r.devices.some((d) => !settled(d)) };
   }).sort((a, b) => b.year - a.year);
+  const rows = all.filter((x) => x.year >= 0.5), waiting = all.filter((x) => x.year < 0.5).map((x) => x.room);
+  if (!rows.length) return card({ wide: true, title: "By room", empty: `Rooms show once their plugs have ${SETTLED_DAYS} days of readings.` });
   return card({
     wide: true,
     title: "By room",
-    says: `${rows[0].room} costs the most to run, about ${gbp(rows[0].year, 0)} a year.`,
+    says: `${rows[0].room} costs the most to run, about ${gbp(rows[0].year, 0)} a year.${waiting.length ? ` Too new to tell yet: ${waiting.join(", ")}.` : ""}`,
     draw: bars({ fmt: (v) => `${gbp(v, 0)} a year`, items: rows.map((x) => ({ name: x.room, value: x.year, color: "var(--c4)" })) }),
-    numbers: () => ({ head: ["Room", "Measured devices", "Using now", "Lights", "A year at this rate"], rows: rows.map((x) => [x.room, x.r.devices.map(deviceName).join(", "), x.now == null ? "" : watts(x.now), x.r.lights.map((l) => l.name).join(", "), gbp(x.year, 0)]) }),
-    how: ["Rooms are Home Assistant's areas. Set them there and they show here within the hour.", "A room's cost is its measured devices plus its smart lights. A light on a plug in another room counts where the plug is, so it isn't counted twice.", "Only what Wattson can see room by room is here: the rest of your bill has no room."],
+    numbers: () => ({ head: ["Room", "Measured devices", "Using now", "Lights", "Your estimates", "A year at this rate"], rows: all.map((x) => [x.room, x.r.devices.map((d) => `${deviceName(d)}${settled(d) ? "" : " (too new)"}`).join(", "), x.now == null ? "" : watts(x.now), x.r.lights.map((l) => l.name).join(", "), x.r.guesses.map((g) => g.name).join(", "), gbp(x.year, 0)]) }),
+    how: ["Rooms are Home Assistant's areas, and the rooms you give your estimates. Set them there and they show here within the hour.", `A room's cost is its measured devices plus its smart lights and your estimates. A device needs ${SETTLED_DAYS} days of readings before it counts, so a new plug doesn't look free. A light on a plug in another room counts where the plug is, so it isn't counted twice.`, "Only what Wattson can see room by room is here: the rest of your bill has no room."],
   });
-}
-
-function deviceCard(members) {
-  const first = members[0], strip = members.length > 1 || first.parent;
-  return h("section", { class: "card wide" }, h("h3", {}, first.group),
-    h("p", { class: "says" }, [first.area, first.model, strip ? `${members.filter((d) => d.parent).length || members.length} sockets` : null].filter(Boolean).join(" · ")),
-    members.map((d) => deviceRow(d, strip && !d.parent && members.some((x) => x.parent))));
 }
 
 const NEW = "+new";
 
-function deviceRow(d, whole) {
+function deviceRow(d, whole, meta) {
   const status = h("p", { class: "saved", "aria-live": "polite" });
   const name = h("input", { type: "text", maxLength: 40, value: d.called, placeholder: whole ? "The whole strip" : "For example: TV", onchange: () => save() });
   const cats = [...data.devices.categories].map((c) => ({ ...c, text: c.label ?? catName(c.key) })).sort((a, b) => a.text.localeCompare(b.text));
@@ -864,8 +1030,8 @@ function deviceRow(d, whole) {
   const ticks = feedsPicker(d, () => save());
   const now = d.watts == null ? "Offline" : `${watts(d.watts)} now`;
   const used = d.used ? `${kwh(d.used.kwh)} and ${gbp(d.used.gbp)} in ${d.used.days >= 29 ? "30 days" : d.used.days >= 1 ? `${num(d.used.days)} day${Math.round(d.used.days) === 1 ? "" : "s"}` : "under a day"}` : "No history yet";
-  return h("div", { class: "device" },
-    h("div", { class: "what" }, h("b", {}, whole ? `${d.label}: the whole strip` : d.label), h("p", {}, `${now}. ${used}.${d.from_config ? " Set in config.yaml." : ""}${d.full_w ? ` The UPS reports how loaded it is, as a share of its ${num(d.full_w)} W rating, so this goes up in steps of about ${num(d.full_w / 100)} W.` : ""}`)),
+  return h("div", { class: "device", id: `dev-${d.entity}` },
+    h("div", { class: "what" }, h("b", {}, whole ? `${d.label}: the whole strip` : d.label), meta ? h("p", {}, meta) : null, h("p", {}, `${now}. ${used}.${d.from_config ? " Set in config.yaml." : ""}${d.full_w ? ` The UPS reports how loaded it is, as a share of its ${num(d.full_w)} W rating, so this goes up in steps of about ${num(d.full_w / 100)} W.` : ""}`)),
     h("label", {}, whole ? "What it's for" : "What it is", name), h("label", {}, "Category", pick), adding, ticks, status);
 }
 
@@ -906,8 +1072,8 @@ function sparePlugCard() {
   for (const x of data.history?.linked ?? []) {
     if (x.watts > 0) ideas.push({ what: x.name, why: `Learned from the meter at ${wattsPm(x)}. A plug would measure it exactly, and what else is on the same socket.`, gbp: x.gbp_per_year });
   }
-  for (const x of data.devices?.estimates ?? []) {
-    if (x.watts >= 10) ideas.push({ what: x.name, why: `Your guess of ${watts(x.watts)} around the clock. A plug for a week would settle it.`, gbp: year(x.watts) });
+  for (const x of estimates().filter((x) => !x.on)) {
+    if (x.watts * x.hours >= 240) ideas.push({ what: x.name, why: `Your estimate of ${watts(x.watts)}${x.hours >= 24 ? " around the clock" : ` for ${num(x.hours, 1)} hours a day`}. A plug for a week would settle it.`, gbp: perYear(x.watts, x.hours) });
   }
   ideas.sort((a, b) => (b.first ?? false) - (a.first ?? false) || b.gbp - a.gbp);
   const U = data.history?.unexplained?.weekdays;
@@ -958,7 +1124,7 @@ function linkedCard() {
     const l = learned.get(x.entity);
     const said = l?.source === "learned" && l.watts > 0 ? `About ${wattsPm(l)} while on, learned from the meter over ${l.n ?? "a few"} switchings. On ${num(l.hours_per_day, 1)} hours a day.` : "Still learning: it needs to switch on and off a few times while the house is quiet.";
     const where = named.get(x.entity);
-    return h("div", { class: "device" },
+    return h("div", { class: "device", id: `sig-${x.entity}` },
       h("div", { class: "what" }, h("b", {}, where?.name ?? x.entity), h("p", {}, [where?.kind, where?.area, said].filter(Boolean).join(" · "))),
       h("label", {}, "What it is", name), h("label", {}, "Counted in", pick), fresh);
   });
@@ -994,8 +1160,25 @@ const wattsPm = (x) => (x.pm != null && x.pm >= 1 ? `${watts(x.watts)} ± ${num(
 const SOURCES = { learned: "Learned from the meter", set: "Set by you", assumed: "Assumed", plug: "Measured by its plug" };
 const lightSource = (x) => x.source === "plug" && x.plug ? `Measured by ${x.plug}` : SOURCES[x.source];
 
+/**
+ * Lights with names you can tell apart, and a note on those that always switch together: the meter only sees them
+ * as one step, so each gets an equal share and the split between them is a guess.
+ */
+function namedLights(xs) {
+  const count = new Map(), seen = new Map(), together = new Map();
+  for (const x of xs) count.set(x.name, (count.get(x.name) ?? 0) + 1);
+  const key = (x) => `${x.source}|${x.watts}|${x.hours_per_day}`;
+  for (const x of xs) if (x.source === "learned") together.set(key(x), (together.get(key(x)) ?? 0) + 1);
+  return xs.map((x) => {
+    const n = (seen.get(x.name) ?? 0) + 1;
+    seen.set(x.name, n);
+    const shared = x.source === "learned" ? together.get(key(x)) - 1 : 0;
+    return { ...x, name: count.get(x.name) > 1 ? `${x.name} (${n})` : x.name, shared };
+  });
+}
+
 function appliancesTab() {
-  const H = data.history, lights = H.lights ?? [], list = H.appliances ?? [];
+  const H = data.history, lights = namedLights(H.lights ?? []), list = H.appliances ?? [];
   const total = sum(lights.map((x) => x.gbp_per_year));
   return [
     intro("What single things use: each smart light, and appliances that report to Home Assistant."),
@@ -1004,7 +1187,7 @@ function appliancesTab() {
       h("section", { class: "card wide" }, h("h3", {}, "What each light costs"),
         h("p", { class: "says" }, lights.length ? `About ${gbp(total, 0)} a year for lights Home Assistant controls, going by ${lights[0].days} day${lights[0].days === 1 ? "" : "s"} of use.` : "No lights have been on since Wattson began counting."),
         lights.length ? bars({ fmt: (v) => `${gbp(v)} a year`, items: lights.map((x) => ({ name: x.name, value: x.gbp_per_year, color: "var(--c4)" })) })() : null,
-        lights.length ? table({ head: ["Light", "Room", "On each day", "Wattage", "Where that comes from", "Used so far", "Counted in"], rows: lights.map((x) => [x.name, x.room ?? "", `${num(x.hours_per_day, 1)} hours`, wattsPm(x), lightSource(x), `${num(x.kwh, 2)} kWh`, catName(x.counted_in ?? "lighting")]) }) : null,
+        lights.length ? table({ head: ["Light", "Room", "On each day", "Wattage", "Where that comes from", "Used so far", "Counted in"], rows: lights.map((x) => [x.name, x.room ?? "", `${num(x.hours_per_day, 1)} hours`, x.shared ? `${wattsPm(x)}, shared` : wattsPm(x), x.shared ? `${lightSource(x)}: switches with ${x.shared} other${x.shared === 1 ? "" : "s"}, so they split one figure` : lightSource(x), `${num(x.kwh, 2)} kWh`, catName(x.counted_in ?? "lighting")]) }) : null,
         h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
           h("p", {}, "The hours are exact, from Home Assistant. The wattage is an estimate: each time a light switches, the whole-house meter steps by a few watts, and after at least four switchings Wattson works out each light's share."),
           h("p", {}, "Lights that always switch together share the step equally, so their total is right even if the split isn't. A light that hasn't switched enough uses an assumed wattage until then. Dimmed lights use less than shown. Costs are at the full rate."),
@@ -1035,10 +1218,11 @@ function meterCheck(lights) {
 function linkedUse() {
   const xs = data.history?.linked ?? [];
   if (!xs.length) return null;
+  const known = xs.filter((x) => x.watts > 0), learning = xs.filter((x) => !(x.watts > 0));
   return h("section", { class: "card wide" }, h("h3", {}, "Things that say when they're on"),
-    h("p", { class: "says" }, `About ${gbp(sum(xs.map((x) => x.gbp_per_year)), 0)} a year for the things linked on the Devices tab.`),
-    bars({ fmt: (v) => `${gbp(v)} a year`, items: xs.map((x) => ({ name: x.name, value: x.gbp_per_year, color: catColor(x.counted_in) })) })(),
-    table({ head: ["What", "Counted in", "On each day", "While on", "Where that comes from", "Used so far"], rows: xs.map((x) => [x.name, catName(x.counted_in), `${num(x.hours_per_day, 1)} hours`, x.watts > 0 ? wattsPm(x) : "Still learning", x.source === "learned" ? "Learned from the meter" : "Not learned yet", `${num(x.kwh, 2)} kWh`]) }),
+    h("p", { class: "says" }, [known.length ? `About ${gbp(sum(known.map((x) => x.gbp_per_year)), 0)} a year for the ${known.length} learned so far.` : null, learning.length ? `Still learning ${learning.map((x) => x.name).join(", ")}: each needs to switch on and off a few times while the house is quiet.` : null].filter(Boolean).join(" ")),
+    known.length ? bars({ fmt: (v) => `${gbp(v)} a year`, items: known.map((x) => ({ name: x.name, value: x.gbp_per_year, color: catColor(x.counted_in) })) })() : null,
+    table({ head: ["What", "Counted in", "On each day", "While on", "Where that comes from", "Used so far"], rows: xs.map((x) => [x.name, catName(x.counted_in), `${num(x.hours_per_day, 1)} hours`, x.watts > 0 ? wattsPm(x) : "Still learning", x.source === "learned" ? "Learned from the meter" : "Not learned yet", x.watts > 0 ? `${num(x.kwh, 2)} kWh` : "–"]) }),
     h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
       h("p", {}, "The hours are exact, from Home Assistant. The power is learned from how much the whole-house meter steps when each one switches, so it's an estimate. Costs are at the full rate."))));
 }
@@ -1056,7 +1240,7 @@ function applianceCards(a) {
   return [
     h("section", { class: "card wide" }, h("h3", {}, `${a.name}: each run`),
       h("p", { class: "says" }, runs.length ? "From when the appliance itself says it is running." : "No runs recorded yet. They appear as the appliance reports them."),
-      runs.length ? table({ head: ["Started", "Took", "It reported", "Water", "Cost", "Most it can have used"], rows: runs.map((r) => [clock(r.start, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }), length(r), r.kwh != null ? `${num(r.kwh, 1)} kWh` : null, r.litres != null ? `${num(r.litres)} litres` : null, r.kwh != null ? gbp((r.kwh * r.pence) / 100) : null, r.meter_kwh != null && r.meter_kwh >= (r.kwh ?? 0) ? `${num(r.meter_kwh, 1)} kWh` : null]) }) : null,
+      runs.length ? table({ head: ["Started", "Took", "It reported", "Water", "Cost", "Meter check, at most"], rows: runs.map((r) => [clock(r.start, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }), length(r), r.kwh != null ? `${num(r.kwh, 1)} kWh` : null, r.litres != null ? `${num(r.litres)} litres` : null, r.kwh != null ? gbp((r.kwh * r.pence) / 100) : null, r.meter_kwh != null && r.meter_kwh >= (r.kwh ?? 0) ? `${num(r.meter_kwh, 1)} kWh` : null]) }) : null,
       h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
         h("p", {}, "Energy and cost are what the appliance reports, often only to the nearest 0.1 kWh. A cold wash really is that cheap; a hot one takes 1 kWh or more."),
         h("p", {}, "The last column is a check from your own meter: how much more the whole house used during the run than just before and after it. Anything else that came on is in there too, so it is a ceiling. If it is often far above what the appliance reports, the appliance is under-counting. A dash means the house was too busy, or the day wasn't recorded in detail.")))),
@@ -1101,7 +1285,7 @@ function savings() {
         says: size ? `A ${size.kwh} kWh battery would save about ${gbp(size.gbp_per_year, 0)} a year, covering ${num(size.used_per_day_kwh, 1)} kWh a day.` : null,
         draw: columns({ labels: H.battery.map((b) => `${b.kwh} kWh battery`), series: [{ name: "Saved a year", color: C.house, values: H.battery.map((b) => b.gbp_per_year) }], yFmt: gbpAxis, fmt: (v) => gbp(v, 0), xTicks: H.battery.map((b, i) => ({ i, label: `${b.kwh} kWh` })) }),
         numbers: () => ({ head: ["Size", "Saved a year", "Used a day"], rows: H.battery.map((b) => [`${b.kwh} kWh`, gbp(b.gbp_per_year, 0), kwh(b.used_per_day_kwh)]) }),
-        how: ["Replays your real half hours with a battery that fills at the cheap rate and runs the house at the full rate, at up to 3.6 kW, losing a tenth on the way.", "Savings level off once the battery covers most of a day. Divide the installed price by the yearly saving to see how long it takes to pay back. It leaves out wear, solar and selling back to the grid.", "Running more overnight and a battery save the same money twice, so don't add them together."],
+        how: ["Replays your real half hours with a battery that fills at the cheap rate and runs the house at the full rate, at up to 3.6 kW, losing a tenth on the way.", "Savings level off once the battery covers most of a day. Divide the installed price by the yearly saving to see how long it takes to pay back. It leaves out wear, solar and selling back to the grid.", "Running more overnight and a battery save the same money twice, so don't add them together.", "Treat it as the most you could save: it lets the battery empty completely, and refill in any cheap half hour, including Octopus's daytime car-charging slots, so it can cover more than its size in a day. Those slots aren't promised, and a real battery keeps some charge back."],
       }) : null,
       H.outlook?.solar?.length ? tryCard("Put solar panels on the roof", (u) => [
         slider("Size", "solar", 2, 6, 1, (v) => `${v} kWp`, u), slider("Price for what you sell", "sell", 0, 30, 1, (v) => `${v}p`, u)],
@@ -1126,21 +1310,21 @@ function carbon() {
     rangeRow(),
     grid(
       columnCard({
-        wide: true, title: "Carbon", days: both, fmt: (v) => `${num(v, 1)} kg`, axis: (v) => num(v),
+        wide: true, title: "Carbon", days: both, fmt: (v) => `${num(v, 1)} kg`, axis: (v) => `${num(v)} kg`,
         parts: [{ name: "House electricity", color: C.house, get: (d) => d.co2.e - d.co2.ev }, { name: "Gas", color: C.gas, get: (d) => d.co2.g }, { name: "Car", color: C.car, get: (d) => d.co2.ev }],
         how: ["Electricity is each half hour's use times the grid's carbon in that hour, from Electricity Maps. Gas is 183 g per kWh burnt, the UK government's figure.", "It covers energy used at home only: not petrol, flights, food or what you buy. Car charging is included in the house before Octopus began reporting it separately."],
       }),
       card({
         title: "How clean electricity is through the day",
         says: `Cleanest around ${c.value}, dirtiest around ${hhLabel(c.g_per_kwh_by_hour.indexOf(Math.max(...c.g_per_kwh_by_hour)), 24)}. Average over the last 30 days.`,
-        draw: lines({ labels: series[0].values.map((_, i) => `${hhLabel(i, 24)} to ${hhLabel(i + 1, 24)}`), series, yFmt: (v) => num(v), fmt: (v) => `${num(v)} g per kWh`, xTicks: hourTicks(24), short: hours(24), zero: true }),
+        draw: lines({ labels: series[0].values.map((_, i) => `${hhLabel(i, 24)} to ${hhLabel(i + 1, 24)}`), series, yFmt: (v) => `${num(v)} g`, fmt: (v) => `${num(v)} g per kWh`, xTicks: hourTicks(24), short: hours(24), zero: true }),
         numbers: numbersOf("From", series[0].values.map((_, i) => hhLabel(i, 24)), series, (v) => `${num(v)} g`),
         how: "Grams of CO₂ for each kWh you take at that hour. It falls overnight, when demand is low and wind and nuclear cover more of it, and rises at teatime when gas power stations start up.",
       }),
       card({
         title: "How clean the grid was",
         empty: days.length > 1 ? null : "No data for this yet.",
-        draw: days.length > 1 ? lines({ labels: days.map((d) => longDay(d.d)), series: [{ name: "Grid average", color: C.house, values: days.map((d) => d.co2.g_per_kwh) }], yFmt: (v) => num(v), fmt: (v) => `${num(v)} g per kWh`, xTicks: ticks(days.map((d) => shortDay(d.d)), 6), short: days.map((d) => shortDay(d.d)), zero: true }) : null,
+        draw: days.length > 1 ? lines({ labels: days.map((d) => longDay(d.d)), series: [{ name: "Grid average", color: C.house, values: days.map((d) => d.co2.g_per_kwh) }], yFmt: (v) => `${num(v)} g`, fmt: (v) => `${num(v)} g per kWh`, xTicks: ticks(days.map((d) => shortDay(d.d)), 6), short: days.map((d) => shortDay(d.d)), zero: true }) : null,
         numbers: numbersOf("Day", days.map((d) => longDay(d.d)), [{ name: "Grid average", values: days.map((d) => d.co2.g_per_kwh) }], (v) => `${num(v)} g`),
         how: "The grid's daily average, which you can't control. Windy days are low; still, cold ones are high.",
       }),
@@ -1191,7 +1375,7 @@ function guide() {
       ["Forecasts assume you carry on as you are", "They know your habits and the weather, not your plans. The Forecast tab shows how far out they have been."],
       ["Gas forecasts treat each day alone", "A mild day after a cold spell looks high, because the house is still warming up."],
       ["Appliance sensors can report late", "Some send their energy in one jump, so a use can land in the wrong hour."],
-      ["Anyone at home can open this page", "It has no login. The only things it can change are which category a device is in and what it feeds, on the Devices tab, and your baseload guesses, on the Electricity tab."],
+      ["Anyone at home can open this page", "It has no login. The only things it can change are on the Devices tab: which category a device is in, what it feeds, what is linked, and your estimates."],
     ]),
   ];
 }
@@ -1199,7 +1383,12 @@ function guide() {
 // Where all the electricity goes. What a device measures is drawn solid; what Wattson works out from the meter is
 // striped. The always-on part is split into your guesses (Electricity tab, baseload card) and what's left.
 const measuredCats = () => new Set((data.devices?.devices ?? []).filter((d) => d.category).map((d) => d.category));
-const guessW = () => sum((data.devices?.estimates ?? []).map((x) => x.watts));
+// Your estimates. Older ones have no hours, which means always on.
+const estimates = () => (data.devices?.estimates ?? []).map((x) => ({ hours: 24, ...x }));
+// Those that split up the always-on part: on all day, and not inside a plug that already measures them.
+const alwaysOnGuesses = () => estimates().filter((x) => !x.on && x.hours >= 24);
+const guessW = () => sum(alwaysOnGuesses().map((x) => x.watts));
+const perYear = (w, hours = 24) => (w * hours * 365 * (data.history?.average_p ?? 30)) / 100000;
 const GUESSED = "always_on_guessed";
 
 // How sure each category is: measured by its own sensor, learned from Home Assistant saying when something is on,
@@ -1248,7 +1437,7 @@ function sureSays(series) {
 const splitOn = (on, full) => { const g = Math.min(on ?? 0, full); return { g, rest: Math.max(0, (on ?? 0) - g) }; };
 
 function whereCard() {
-  const how = ["Solid is measured by a plug or a device's own sensor, so it's exact. The rest is worked out from the whole-house meter, and the wider the gaps in its stripes, the less sure it is.", "Close stripes are learned: Home Assistant says when the thing is on, and Wattson learned what it draws. Wider stripes are recognised by their pattern alone, such as a kettle's short burst. The faintest are not explained yet.", `The always-on part is split in two: the guesses you keep in the baseload card below (${watts(guessW())} in all) and whatever is left.`, "On a day the car charges it dwarfs the rest. Click its name in the legend to hide it."];
+  const how = ["Solid is measured by a plug or a device's own sensor, so it's exact. The rest is worked out from the whole-house meter, and the wider the gaps in its stripes, the less sure it is.", "Close stripes are learned: Home Assistant says when the thing is on, and Wattson learned what it draws. Wider stripes are recognised by their pattern alone, such as a kettle's short burst. The faintest are not explained yet.", `The always-on part is split in two: your always-on estimates on the Devices tab (${watts(guessW())} in all) and whatever is left.`, "On a day the car charges it dwarfs the rest. Click its name in the legend to hide it."];
   const box = ui.where === "today" ? whereToday(how) : whereDays(how);
   const choice = h("div", { class: "row" }, h("div", { class: "pair", role: "group", "aria-label": "Period" },
     [["days", "Each day"], ["today", "Today, to the latest reading"]].map(([v, name]) => h("button", { type: "button", "aria-pressed": String(ui.where === v), onclick: () => { ui.where = v; render(); } }, name))));
@@ -1270,7 +1459,7 @@ function whereDays(how) {
   return card({
     wide: true, title: TITLE, keys: series,
     says: `Over these ${rows.length} days, the house's use, car left out, was ${sureSays(series)}.`,
-    draw: columns({ labels, series, yFmt: (v) => num(v), fmt: kwh, xTicks: ticks(rows.map((r) => shortDay(r.d))), total: true }),
+    draw: columns({ labels, series, yFmt: kwhAxis, fmt: kwh, xTicks: ticks(rows.map((r) => shortDay(r.d))), total: true }),
     numbers: () => ({ head: ["Day", ...series.map((x) => x.name)], rows: rows.map((r, i) => [labels[i], ...series.map((x) => kwh(x.values[i]))]) }),
     how,
   });
@@ -1321,58 +1510,36 @@ function unexplainedCard() {
   });
 }
 
-// What makes up the baseload: measured devices at their quietest, your guesses for the rest, and what's left over.
+// What makes up the baseload: the lowest the house drops to (the same figure as everywhere else), split into
+// measured devices at their quietest, your always-on estimates, and what's left over.
 function baseloadCard() {
+  const H = data.history;
   // At its quietest hours over 30 days; a device too new for that counts at what it draws now.
   const quiet = (d) => d.used?.idle_w ?? data.live?.devices?.[d.entity] ?? d.watts ?? 0;
-  const devs = (data.devices?.devices ?? []).filter((d) => d.category && !["ev", "laundry"].includes(d.category) && quiet(d) > 0)
+  const all = data.devices?.devices ?? [];
+  const whole = (d) => d.parent && all.some((x) => x.device === d.parent && !x.parent && x.category);
+  const devs = all.filter((d) => d.category && !whole(d) && !["ev", "laundry"].includes(d.category) && quiet(d) > 0)
     .map((d) => ({ ...d, quiet: quiet(d) })).sort((a, b) => b.quiet - a.quiet);
-  const floor = data.live?.power?.always_on ?? null;
-  const guesses = (data.devices?.estimates ?? []).map((x) => ({ ...x }));
-  const measured = sum(devs.map((d) => d.quiet));
-  const total = (floor ?? 0) + measured;
-  const left = Math.max(0, (floor ?? 0) - sum(guesses.map((x) => x.watts)));
+  const lowest = H.insights.base_load_change?.base_load_w ?? H.days.filter((d) => d.e?.low_w).at(-1)?.e.low_w ?? null;
+  const guesses = alwaysOnGuesses();
+  const measured = sum(devs.map((d) => d.quiet)), guessed = sum(guesses.map((x) => x.watts));
+  const left = (lowest ?? 0) - measured - guessed;
   const parts = [
     ...devs.map((d, i) => ({ name: `${deviceName(d)} (measured${d.used?.idle_w == null ? ", now" : ""})`, value: d.quiet, color: `var(--c${(i % 8) + 1})` })),
-    ...guesses.map((x, i) => ({ name: `${x.name} (your guess)`, value: x.watts, color: `hatch-${(i % 8) + 1}` })),
+    ...guesses.map((x, i) => ({ name: `${x.name} (your estimate)`, value: x.watts, color: `hatch-${(i % 8) + 1}` })),
     ...(left > 0 ? [{ name: "Not explained yet", value: left, color: "var(--other)" }] : []),
   ];
-  const status = h("p", { class: "saved", "aria-live": "polite" });
-  const list = h("div", { class: "guesses" });
-  const rowOf = (x) => {
-    const name = h("input", { type: "text", maxLength: 40, value: x.name, "aria-label": "What it is" });
-    const w = h("input", { type: "number", min: 0, max: 5000, step: 1, value: x.watts, "aria-label": "Watts" });
-    const row = h("div", { class: "guess" }, name, h("label", { class: "w" }, w, " W"), h("button", { type: "button", class: "add", "aria-label": `Remove ${x.name}`, onclick: () => { row.remove(); save(); } }, "Remove"));
-    name.onchange = w.onchange = save;
-    return row;
-  };
-  list.append(...guesses.map(rowOf));
-  async function save() {
-    const rows = [...list.querySelectorAll(".guess")].map((r) => ({ name: r.querySelector("input[type=text]").value.trim(), watts: Number(r.querySelector("input[type=number]").value) })).filter((x) => x.name);
-    status.className = "saved";
-    status.textContent = "Saving…";
-    try {
-      const r = await fetch("api/device", { method: "POST", headers: { "Content-Type": "application/json", "X-Wattson": "1" }, body: JSON.stringify({ estimates: rows }) });
-      const answer = await r.json();
-      if (!r.ok) throw new Error(answer.error);
-      data.devices = answer;
-      render();
-    } catch (e) {
-      status.classList.add("bad");
-      status.textContent = e instanceof TypeError || e instanceof SyntaxError ? "Couldn't reach Wattson, so nothing was saved." : e.message;
-    }
-  }
+  const year = (w) => gbp(perYear(w), 0);
   const box = card({
     wide: true,
     title: "What makes up your baseload",
-    says: floor == null ? null : `About ${watts(Math.round(total))} never switches off, about ${gbp((total * 8.76 * (data.history.average_p ?? 30)) / 100, 0)} a year. ${watts(Math.round(measured))} of it is measured; ${watts(Math.round(left))} isn't explained yet.`,
-    empty: floor == null ? "Waiting for the first reading." : null,
+    says: lowest == null ? null : `The house never drops below about ${watts(Math.round(lowest))}, about ${year(lowest)} a year. ${watts(Math.round(measured))} of that is measured by plugs and ${watts(Math.round(guessed))} is your estimates. ${left >= 0 ? `${watts(Math.round(left))} isn't explained yet.` : `Together they come to ${watts(Math.round(-left))} more than that, so some estimates are probably high.`}`,
+    empty: lowest == null ? "This needs a few days of settled readings." : null,
     draw: segments({ parts, fmt: (v) => watts(Math.round(v)) }),
-    numbers: () => ({ head: ["Part", "Watts", "A year"], rows: parts.map((x) => [x.name, watts(Math.round(x.value)), gbp((x.value * 8.76 * (data.history.average_p ?? 30)) / 100, 0)]) }),
-    how: ["The baseload is what the house never drops below. Measured devices count at their quietest hours over 30 days. The rest is Wattson's always-on figure, which your guesses split up.", "Your guesses are only that: change them as you learn more, for example by putting a plug on something. Anything a plug measures comes out of Always-on by itself, so remove its guess then.", "After you add a plug, Always-on takes a day or two to settle lower, so for a while the total can look a little high.", "A year's cost uses your average price per kWh."],
+    numbers: () => ({ head: ["Part", "Watts", "A year"], rows: parts.map((x) => [x.name, watts(Math.round(x.value)), year(x.value)]) }),
+    how: ["The baseload is the lowest the house drops to: the average of its three quietest half hours each day, the same figure as the chart of it below. Measured devices count at their quietest hours over 30 days.", "Your estimates are kept on the Devices tab. Only those on all day, and not on a plug that already measures them, are counted here.", "A year's cost uses your average price per kWh."],
   });
-  box.append(h("details", { class: "guessing" }, h("summary", {}, "Edit your guesses"), list,
-    h("button", { type: "button", class: "add", onclick: () => { list.append(rowOf({ name: "", watts: 0 })); list.lastChild.querySelector("input").focus(); } }, "Add a guess"), status));
+  box.append(h("p", { class: "says" }, h("button", { type: "button", class: "go", onclick: () => go("devices") }, "Change your estimates on the Devices tab")));
   return box;
 }
 
@@ -1395,10 +1562,11 @@ function topologyTab() {
     const watt = x?.on && x.watts ? x.watts : 0;
     return { name: n, w: watt, note: on == null ? "a socket" : on ? `on${x.watts ? "" : ", wattage not learned yet"}` : "off", colour: "var(--c4)", dim: on === false };
   };
+  const guess = (x) => ({ name: x.name, w: x.hours >= 24 ? x.watts : 0, note: x.hours >= 24 ? "your estimate" : `your estimate, ${num(x.hours, 1)} hours a day`, colour: "var(--other)", dim: x.hours < 24 });
   const deviceNode = (d) => {
-    const kids = (d.feeds ?? []).map(leaf);
+    const kids = [...(d.feeds ?? []).map(leaf), ...estimates().filter((x) => x.on === d.entity).map(guess)];
     const used = sum(kids.map((k) => k.w));
-    if (kids.length) kids.push({ name: "Everything else on it", w: Math.max(0, w(d) - used), note: "standby, controllers, anything not ticked", colour: colour(d.category) });
+    if (kids.length) kids.push({ name: "Everything else on it", w: Math.max(0, w(d) - used), note: "standby, controllers, anything not ticked or estimated", colour: colour(d.category) });
     return { name: deviceName(d), w: w(d), note: catName(d.category), colour: colour(d.category), kids };
   };
   const rooms = new Map();
@@ -1426,7 +1594,7 @@ function topologyTab() {
       h("span", { class: "nm" }, n.name, n.note ? h("small", {}, n.note) : null),
       h("span", { class: "tbar" }, h("span", { style: `width:${Math.min(100, (100 * n.w) / Math.max(total, 1)).toFixed(1)}%;background:${n.colour ?? "var(--axis)"}` })),
       h("b", {}, watts(Math.round(n.w)))),
-    n.kids?.length ? h("ul", {}, n.kids.filter((k) => depth < 1 || k.w > 0 || k.note === "off" || k.note === "a socket").map((k) => row(k, depth + 1))) : null);
+    n.kids?.length ? h("ul", {}, n.kids.filter((k) => depth < 1 || k.w > 0 || k.dim || k.note === "a socket").map((k) => row(k, depth + 1))) : null);
 
   return [
     intro("Where the power is going right now, from the meter down to each plug and light. Plugs are measured; the rest is Wattson's estimate, so treat it as approximate."),
@@ -1468,7 +1636,10 @@ function go(tab) {
 function drawTabs() {
   nav.replaceChildren(...Object.entries(TABS).map(([id, t]) => h("button", { role: "tab", id: `tab-${id}`, "aria-selected": String(id === ui.tab), "aria-controls": "view", tabIndex: id === ui.tab ? 0 : -1, onclick: () => go(id) }, t.name)));
   nav.querySelector('[aria-selected="true"]').scrollIntoView({ block: "nearest", inline: "nearest" });
+  atEnd();
 }
+const atEnd = () => nav.classList.toggle("end", nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 4);
+nav.addEventListener("scroll", atEnd);
 nav.addEventListener("keydown", (e) => {
   const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
   if (!move) return;

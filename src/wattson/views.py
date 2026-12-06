@@ -166,6 +166,18 @@ def battery_savings(elec: list[MeterDay], rates: Rates) -> list[dict]:
     return out
 
 
+def car_days(elec: list[MeterDay], n: int = 30) -> dict | None:
+    """What the car took and cost over the last ``n`` settled days, as the Car tab adds it up."""
+    days = [d for d in elec if has_split(d)][-n:]
+    if not days:
+        return None
+    return {
+        "kwh": _r(sum(d.ev_kwh for d in days)),
+        "gbp": _r(sum(sum(r.ev_pence for r in d.rows) for d in days) / 100),
+        "days": len(days),
+    }
+
+
 def unusual_days(elec: list[MeterDay], gas: list[MeterDay], temps: dict, tz: tzinfo, limit: int = 12) -> list[dict]:
     """Days that stand out from the weeks before them, and what stood out."""
     out = []
@@ -201,10 +213,16 @@ def unusual_days(elec: list[MeterDay], gas: list[MeterDay], temps: dict, tz: tzi
                         "fuel": "gas",
                         "kwh": _r(d.kwh, 1),
                         "usual": _r(expected, 1),
-                        "why": f"It averaged {mean(temps[d.day]):.0f} °C outside.",
+                        "why": f"{'Less' if d.kwh < expected else 'More'} than a day averaging "
+                        f"{_deg(mean(temps[d.day]))} °C outside usually takes.",
                     }
                 )
     return sorted(out, key=lambda x: x["d"], reverse=True)[:limit]
+
+
+def _deg(v: float) -> str:
+    """A temperature to the nearest degree, never "-0"."""
+    return str(round(v))
 
 
 def _blocks(d: MeterDay, tz: tzinfo) -> list[float]:
@@ -369,7 +387,10 @@ def lights(days: list[Day], known: dict[str, dict], full_p: float) -> list[dict]
     """Each light's hours and estimated energy over the last 30 days, at the best wattage known now."""
     recent = [d for d in days if d.switches][-30:]
     out = []
-    for eid in sorted({e for d in recent for e in d.switches} & set(known)):
+    # Lights, and things that say when they're on. A switched socket on a strip isn't a light: it is counted in the
+    # plug that feeds it, and its on or off says nothing about what is plugged into it.
+    shown = {e for e, x in known.items() if e.startswith("light.") or x.get("signal")}
+    for eid in sorted({e for d in recent for e in d.switches} & shown):
         on = [d.switches.get(eid, {}).get("on_minutes", 0.0) for d in recent]
         hours = sum(on) / 60
         if hours < 0.05:
@@ -535,13 +556,15 @@ def findings(ins: Insights, extra: dict) -> list[dict]:
             )
 
     v, a = get("last_car_charge")
-    if v is not None and a.get("kwh_30d"):
-        rate = 100 * a["cost_30d_gbp"] / a["kwh_30d"]
+    # The same settled days as the Car tab, so the two agree.
+    car = extra.get("car_30d") or {"kwh": a.get("kwh_30d"), "gbp": a.get("cost_30d_gbp"), "days": 30}
+    if v is not None and car["kwh"]:
+        rate = 100 * car["gbp"] / car["kwh"]
         add(
             "car",
             "info",
-            f"The car cost {_gbp(a['cost_30d_gbp'])} in 30 days, at {rate:.1f}p per kWh",
-            f"It took {a['kwh_30d']:.0f} kWh over {a['uses_30d']} charges. The last one added {a['kwh']:.1f} kWh "
+            f"The car cost {_gbp(car['gbp'])} in {car['days']} days, at {rate:.1f}p per kWh",
+            f"It took {car['kwh']:.0f} kWh over {a['uses_30d']} charges. The last one added {a['kwh']:.1f} kWh "
             f"for {_gbp(v)}.",
         )
 
@@ -610,9 +633,9 @@ def findings(ins: Insights, extra: dict) -> list[dict]:
         add(
             "savings",
             "info",
-            f"A {x['kwp']} kWp solar roof would have cut your bill by about {_gbp(x['saved_gbp'])} last year",
+            f"A {x['kwp']} kWp solar roof would have saved about {_gbp(x['saved_gbp'])} last year, before selling any",
             f"It would have made about {x['made_kwh']:,} kWh and the house would have used {x['used_kwh']:,} of them. "
-            "Selling the rest adds to that: the savings tab lets you set the price.",
+            "Selling the rest adds more: on the Savings tab you can set the price you'd get.",
         )
     lit = extra.get("lights") or []
     if lit and lit[0]["days"] >= 3:
@@ -739,6 +762,7 @@ def history(
         "outlook": outlook or {},
         "lights": [x for x in switched if not x.get("signal")],
         "linked": [x for x in switched if x.get("signal")],
+        "car_30d": car_days(elec),
         "appliances": appliances(h),
         "devices": h.devices.view()["devices"] if h.devices else [],
         "average_p": unit_price(elec, 30),

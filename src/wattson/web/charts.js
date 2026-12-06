@@ -178,6 +178,8 @@ const finite = (xs) => xs.filter((v) => v != null && Number.isFinite(v));
 function frame({ w, height = 220, n, lo, hi, yFmt, xTicks, left = 46, right = 10, band = false }) {
   const top = 10, bottom = 24;
   const ticks = niceTicks(lo, hi);
+  // Wide enough for the longest axis label, units and all.
+  left = Math.max(left, 12 + 6.6 * Math.max(...ticks.map((v) => String(yFmt(v)).length)));
   lo = ticks[0];
   hi = ticks.at(-1);
   const iw = w - left - right, ih = height - top - bottom;
@@ -483,7 +485,7 @@ export function bars({ items, fmt }) {
       const fill = h("span", { class: "bar-fill" });
       fill.style.width = `${Math.max(0.5, (72 * x.value) / max)}%`;
       paint(fill, x.color || "var(--c1)");
-      return h("div", { class: "bar-row", title: x.hint || "" }, h("span", { class: "bar-name" }, x.name), h("span", { class: "bar-track" }, fill, h("span", { class: "bar-value" }, fmt(x.value))));
+      return h("div", { class: "bar-row", title: x.hint || x.name }, h("span", { class: "bar-name" }, x.name), h("span", { class: "bar-track" }, fill, h("span", { class: "bar-value" }, fmt(x.value))));
     }));
 }
 
@@ -514,12 +516,12 @@ export function segments({ parts, fmt }) {
 
 /** Names the colours. Where the chart can be redrawn without a series, clicking its name hides or shows it. */
 function legend(items, plot) {
-  const full = plot?.draw, hidden = new Set();
+  const full = plot?.draw, hidden = new Set(items.filter((x) => x.off).map((x) => x.name));
   return h("ul", { class: "legend" }, items.map((x) => {
     const key = h("span", { class: x.line ? "key line-key" : "key" });
     paint(key, x.color);
     if (!full?.without) return h("li", {}, key, x.name);
-    const b = h("button", { type: "button", "aria-pressed": "true", title: "Click to hide or show", onclick: () => {
+    const b = h("button", { type: "button", "aria-pressed": String(!hidden.has(x.name)), title: "Click to hide or show", onclick: () => {
       if (hidden.has(x.name)) hidden.delete(x.name);
       else if (hidden.size < items.length - 1) hidden.add(x.name); // never all of them
       b.setAttribute("aria-pressed", String(!hidden.has(x.name)));
@@ -564,6 +566,9 @@ export function card({ title, says, draw, keys, numbers, how, wide, empty }) {
     const plot = h("div", { class: "plot" });
     plot.draw = plot.source = draw;
     if (keys?.length > 1) box.append(legend(keys, plot));
+    // A series can start hidden, such as the car, which would flatten everything else.
+    const off = new Set((keys ?? []).filter((k) => k.off).map((k) => k.name));
+    if (off.size && draw.without && off.size < keys.length) plot.draw = plot.source = draw.without(off);
     plot.label = title;
     box.append(plot);
     if (draw.n >= 14) box.append(zoomControls(plot));

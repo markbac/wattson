@@ -117,6 +117,16 @@ def test_unusual_day_says_when_it_happened():
     assert [(x["d"], x["fuel"], x["why"]) for x in out] == [(odd.isoformat(), "electricity", "Mostly 16:00 to 20:00.")]
 
 
+def test_a_temperature_never_reads_minus_zero():
+    assert views._deg(-0.3) == "0" and views._deg(-0.6) == "-1" and views._deg(6.4) == "6"
+
+
+def test_the_car_over_30_days_adds_up_the_settled_days():
+    rows = [HalfHour(r.at, r.kwh, r.pence, ev_kwh=1.0, ev_pence=7.0) for r in elec_rows(40, car=0)]
+    x = views.car_days(meter_days(rows))
+    assert x["days"] == 30 and x["kwh"] == pytest.approx(30 * 48) and x["gbp"] == pytest.approx(30 * 48 * 0.07)
+
+
 def test_year_on_year_lines_up_weekdays():
     def day(d, kwh):
         return MeterDay(d, [HalfHour(datetime.combine(d, time(), UTC), kwh)], True)

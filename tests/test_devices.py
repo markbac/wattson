@@ -341,7 +341,9 @@ def test_a_plug_can_feed_lights_and_keeps_them_when_renamed(tmp_path):
     s = store(tmp_path)
     s.set_found(s._found, {}, None, [{"entity": "light.deck", "name": "Deck", "area": "Garden"}])
     s.assign({"entity": "sensor.s1_power", "category": "ev", "feeds": ["light.deck"]})
-    assert s.feeds() == {"light.deck": {"plug": "sensor.s1_power", "category": "ev", "plug_name": "Socket 1"}}
+    assert s.feeds() == {
+        "light.deck": {"plug": "sensor.s1_power", "category": "ev", "plug_name": "Socket 1", "name": "Deck"}
+    }
     s.assign({"entity": "sensor.s1_power", "category": "ev", "name": "Garden"})
     assert s.feeds()["light.deck"]["plug_name"] == "Garden"
     assert {d["entity"]: d["feeds"] for d in s.view()["devices"]}["sensor.s1_power"] == ["light.deck"]
@@ -360,9 +362,9 @@ def test_baseload_guesses_start_filled_and_can_be_changed(tmp_path):
     s = store(tmp_path)
     assert s.view()["estimates"][0]["name"] == "Smart speakers, displays and clocks"
     s.assign({"estimates": [{"name": " Fish tank ", "watts": 40}]})
-    assert s.view()["estimates"] == [{"name": "Fish tank", "watts": 40.0}]
+    assert s.view()["estimates"] == [{"name": "Fish tank", "watts": 40.0, "hours": 24.0}]
     again = DeviceStore(tmp_path / "devices.json", [], BASE_CATEGORIES)
-    assert again.view()["estimates"] == [{"name": "Fish tank", "watts": 40.0}]
+    assert again.view()["estimates"] == [{"name": "Fish tank", "watts": 40.0, "hours": 24.0}]
     s.assign({"estimates": []})
     assert s.view()["estimates"] == []  # an empty list is kept, not refilled with the first guesses
     for bad, why in [
@@ -370,7 +372,10 @@ def test_baseload_guesses_start_filled_and_can_be_changed(tmp_path):
         ([{"name": "x", "watts": -1}], "0 to 5000"),
         ([{"name": "x", "watts": True}], "0 to 5000"),
         ("lots", "Up to"),
-        ([{"name": "x", "watts": 1}] * 21, "Up to"),
+        ([{"name": "x", "watts": 1}] * 41, "Up to"),
+        ([{"name": "x", "watts": 1, "hours": 25}], "0 to 24"),
+        ([{"name": "x", "watts": 1, "on": "sensor.nothing"}], "no longer has that plug"),
+        ([{"name": "x", "watts": 1, "category": "made_up"}], "doesn't exist"),
     ]:
         with pytest.raises(Refused, match=why):
             s.assign({"estimates": bad})
@@ -379,7 +384,23 @@ def test_baseload_guesses_start_filled_and_can_be_changed(tmp_path):
 def test_the_page_can_save_guesses(site):
     _, s, c = site
     r = c.post("/api/device", json={"estimates": [{"name": "Router", "watts": 12}]}, headers=OURS)
-    assert r.status_code == 200 and r.json()["estimates"] == [{"name": "Router", "watts": 12.0}]
+    assert r.status_code == 200 and r.json()["estimates"] == [{"name": "Router", "watts": 12.0, "hours": 24.0}]
+
+
+def test_an_estimate_can_be_part_time_in_a_room_and_on_a_measured_plug(tmp_path):
+    s = store(tmp_path)
+    s.assign(
+        {
+            "estimates": [
+                {"name": "Raspberry Pis", "watts": 12, "hours": 24, "room": " Office ", "on": "sensor.s1_power"},
+                {"name": "Hair dryer", "watts": 1800, "hours": 0.2, "category": "ev"},
+            ]
+        }
+    )
+    assert s.view()["estimates"] == [
+        {"name": "Raspberry Pis", "watts": 12.0, "hours": 24.0, "room": "Office", "on": "sensor.s1_power"},
+        {"name": "Hair dryer", "watts": 1800.0, "hours": 0.2, "category": "ev"},
+    ]
 
 
 # Things that only say when they are on
