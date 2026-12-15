@@ -10,11 +10,11 @@ dependencies = [
   "paho-mqtt>=2.2.0,<3",
   "pyyaml>=6.0.4,<7",
   "tzdata>=2026.6",
-  "websockets>=16,<18",
+  "websockets>=17.4,<18",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=9.2.0", "ruff>=0.17.6"]
+dev = ["pytest>=9.2.0", "ruff>=0.17.7"]
 
 [project.scripts]
 wattson = "wattson.main:main"
