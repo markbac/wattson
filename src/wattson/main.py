@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from . import alerts, analytics, backup, config, heartbeat, outlook, smartcharge, switches, version, views
 from .allocate import StepSeries, SumSeries, run
 from .ambient import Ambient
+from .appliances import starts as run_starts
 from .devices import DeviceStore
 from .hastats import HAStats
 from .homeassistant import HomeAssistant
@@ -209,7 +210,8 @@ def cycle(
     for cat, pts in switches.category_series(unfed, watts, category).items():
         known[cat] = SumSeries(known[cat], StepSeries(pts)) if cat in known else StepSeries(pts)
 
-    allocations, events, floor = run(samples, known, s.always_on_w or ledger.state.floor_w, s.rules, tz)
+    runs = appliance_runs(s, ha, start - timedelta(hours=1), now)
+    allocations, events, floor = run(samples, known, s.always_on_w or ledger.state.floor_w, s.rules, tz, runs)
 
     # Only finalise samples old enough to have context on both sides.
     final = [a for a in allocations if a.at <= settle]
@@ -268,6 +270,19 @@ def cycle(
     ledger.save()
     log.info("Added %d readings up to %s; %d events in window", added, settle.isoformat(), len(events))
     return lag
+
+
+def appliance_runs(s, ha: HomeAssistant, start: datetime, end: datetime) -> list[tuple[datetime, str, str]]:
+    """When each appliance that says it is running began a run, for naming its heating on the meter."""
+    with_state = {a.state: (name, a.category) for name, a in s.house.appliances.items() if a.state}
+    if not with_state:
+        return []
+    try:
+        seen = ha.raw_history(sorted(with_state), start, end)
+    except Exception as e:  # noqa: BLE001 - the heating is left unnamed this time
+        log.warning("Could not read appliance states: %s", type(e).__name__)
+        return []
+    return [(t, *with_state[eid]) for eid, states in seen.items() if eid in with_state for t in run_starts(states)]
 
 
 def power_cuts(phone: alerts.Alerts, ha: HomeAssistant, upses: list[dict], now: datetime) -> None:

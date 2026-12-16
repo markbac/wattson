@@ -103,13 +103,23 @@ def allocate(
     return result
 
 
-def run(samples: Sequence[Sample], known: dict[str, StepSeries], floor_w: float | None, rules, tz):
-    """Convenience wrapper: residual → events → classify → allocate."""
-    from .detect import classify
+def run(
+    samples: Sequence[Sample],
+    known: dict[str, StepSeries],
+    floor_w: float | None,
+    rules,
+    tz,
+    runs: Sequence[tuple[datetime, str, str]] = (),
+):
+    """Convenience wrapper: residual → events → classify → allocate. ``runs`` are appliance runs that began,
+    as (start, name, category), for naming their heating."""
+    from .detect import appliance_heating, classify, scheduled_events
 
     resid = residual_samples(samples, known)
     floor = floor_w if floor_w is not None else learn_floor(resid)
     # Pretend the window opens at the always-on level, so a load already running is still detected.
     lead = [Sample(resid[0].at - timedelta(seconds=10), floor)] if resid else []
     events = classify(find_events(lead + resid, rules.min_step_w), rules, tz)
+    appliance_heating(events, runs)
+    events += scheduled_events(resid, rules.scheduled, tz)
     return allocate(samples, events, known, floor), events, floor

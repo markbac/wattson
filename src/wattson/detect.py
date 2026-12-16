@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import bisect
 from collections.abc import Sequence
 from datetime import datetime, timedelta, tzinfo
 from statistics import median
 
-from .config import Rules
+from .config import Rules, ScheduledLoad
 from .models import Event, Sample
 
 STEP = timedelta(seconds=10)
@@ -159,6 +160,89 @@ def _rhythmic(events: Sequence[Event], min_chain: int = 3, max_gap_s: float = 30
         if len(chain) >= min_chain:
             marked.update(id(e) for e in chain)
     return marked
+
+
+HEAT_W = (1800, 3200)  # a washing machine or dishwasher heating its water
+HEAT_S = (300, 2700)
+HEAT_AFTER = (timedelta(minutes=2), timedelta(minutes=30))  # it fills first, then heats
+
+
+def appliance_heating(events: Sequence[Event], runs: Sequence[tuple[datetime, str, str]]) -> None:
+    """Name the heating of an appliance that says when it runs: one big steady load starting soon after a run
+    begins. ``runs`` holds (start, appliance, category). A cold wash heats nothing and nothing is named."""
+    for e in events:
+        if e.category in ("ev", "kettle") or not HEAT_W[0] <= e.watts <= HEAT_W[1]:
+            continue
+        if not HEAT_S[0] <= e.seconds <= HEAT_S[1]:
+            continue
+        for start, name, category in runs:
+            if start + HEAT_AFTER[0] <= e.start <= start + HEAT_AFTER[1]:
+                e.category, e.appliance, e.session = category, name, None
+                break
+
+
+STEP_SIDE = 6  # readings either side of a switching, a minute each way
+
+
+def scheduled_events(samples: Sequence[Sample], loads: Sequence[ScheduledLoad], tz: tzinfo) -> list[Event]:
+    """Each run of a load on a timer. A run counts when its switching on or off is seen near the set time, at
+    about the load's size; the other end, if hidden by something switching at the same moment, is taken from
+    the timer. A run still going at the newest reading ends there for now."""
+    if not samples or not loads:
+        return []
+    out: list[Event] = []
+    first, last = samples[0].at, samples[-1].at
+    days = range((last.astimezone(tz).date() - first.astimezone(tz).date()).days + 2)
+    start_day = first.astimezone(tz).date() - timedelta(days=1)
+    for load in loads:
+        slack = timedelta(minutes=load.slack_min)
+        for a, b in load.spans():
+            for n in days:
+                day = start_day + timedelta(days=n)
+                on_at = datetime.combine(day, a, tz)
+                off_at = datetime.combine(day + timedelta(days=1) if b <= a else day, b, tz)
+                if off_at + slack < first or on_at - slack > last:
+                    continue
+                on = _step_near(samples, on_at, slack, load.watts, up=True)
+                off = _step_near(samples, off_at, slack, load.watts, up=False)
+                if on is None and off is None:
+                    continue
+                start = on or max(on_at, first)
+                if off is not None:
+                    end = off
+                elif last < off_at + slack:
+                    end = last + STEP  # still on, or not yet known to be off
+                else:
+                    end = off_at
+                if end > start:
+                    out.append(Event(start, end, load.watts, category=load.category, appliance=load.name))
+    return out
+
+
+def _step_near(samples: Sequence[Sample], at: datetime, slack: timedelta, watts: float, up: bool) -> datetime | None:
+    """When the load most likely switched within ``slack`` of ``at``: of the steps the right way and near the
+    load's size, the one closest to it in size and time, with unbroken readings around it."""
+    lo = bisect.bisect_left([s.at for s in samples], at - slack)
+    best: tuple[float, datetime] | None = None
+    sign = 1 if up else -1
+    for i in range(max(lo, STEP_SIDE), len(samples) - STEP_SIDE + 1):
+        t = samples[i].at
+        if t > at + slack:
+            break
+        if (t - samples[i - STEP_SIDE].at).total_seconds() > STEP_SIDE * 10 + 20:
+            continue
+        if (samples[i + STEP_SIDE - 1].at - t).total_seconds() > STEP_SIDE * 10 + 10:
+            continue
+        before, after = samples[i - STEP_SIDE : i], samples[i : i + STEP_SIDE]
+        # The median ignores a passing spike; the mean peaks on the very reading the load switched.
+        step = sign * (median(s.watts for s in after) - median(s.watts for s in before))
+        if not 0.6 * watts <= step <= 1.6 * watts:
+            continue
+        mean = sign * (sum(s.watts for s in after) - sum(s.watts for s in before)) / STEP_SIDE
+        cost = abs(mean - watts) / watts + abs((t - at).total_seconds()) / slack.total_seconds()
+        if best is None or cost < best[0]:
+            best = (cost, t)
+    return best[1] if best else None
 
 
 def kettle_boils(events: Sequence[Event], since: datetime | None = None) -> int:

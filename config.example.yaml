@@ -29,6 +29,15 @@ switched_loads:
 #    category: lighting
 #    watts: 45
 
+# Loads on a timer that no sensor reports, such as electric underfloor heating: the same wattage switched on and
+# off at the same times every day. A run is counted when the meter shows it switching at about those times
+# (within slack_min minutes, default 5). Read the times and watts off the meter's steps. Category defaults to heating.
+scheduled_loads: []
+#  - name: Bathroom floor heating
+#    watts: 505
+#    times: ["05:51-07:51", "16:51-21:51"]   # local time; a span may run past midnight
+#    category: heating
+
 # Tempest weather: listen for the hub's broadcasts on the local network (UDP 50222; needs no token,
 # and every station heard is averaged), or set TEMPEST_TOKEN in .env to use the Tempest API instead.
 # tempest_local: true
