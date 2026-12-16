@@ -49,6 +49,33 @@ class SwitchedLoad:
 
 
 @dataclass(slots=True)
+class ScheduledLoad:
+    """A load on a timer, such as electric underfloor heating: the same wattage switched on and off at the same
+    times every day. Too small or too long for the event rules, so it is looked for at its own times."""
+
+    name: str
+    watts: float
+    times: list[str]  # local "HH:MM-HH:MM" spans; one may run past midnight
+    category: str = "heating"
+    slack_min: float = 5  # how far from the set time a switching is still taken as this load's; timers keep good time
+
+    def __post_init__(self) -> None:
+        if self.watts <= 0 or not self.times:
+            raise SystemExit(f"scheduled load {self.name!r} needs watts and times")
+        self.spans()  # raises on a badly written time
+
+    def spans(self) -> list[tuple[time, time]]:
+        out = []
+        for span in self.times:
+            try:
+                a, b = (time.fromisoformat(x.strip()) for x in str(span).split("-"))
+            except ValueError:
+                raise SystemExit(f'scheduled load {self.name!r}: times are written like "05:50-07:50"') from None
+            out.append((a, b))
+        return out
+
+
+@dataclass(slots=True)
 class Rules:
     """Thresholds for classifying switch-on events. Defaults fit a typical UK kitchen."""
 
@@ -66,6 +93,7 @@ class Rules:
     cooking_gap_s: float = 240  # bursts closer together than this are one cooking session
     cooking_burst_max_s: float = 5400  # longest single burst within a session
     cooking_hours: tuple[int, int] = (6, 23)
+    scheduled: list[ScheduledLoad] = field(default_factory=list)  # from scheduled_loads
 
 
 @dataclass(slots=True)
@@ -181,6 +209,7 @@ class Settings:
     @property
     def categories(self) -> list[str]:
         extra = [k.category for k in self.known_loads] + [k.category for k in self.switched_loads]
+        extra += [k.category for k in self.rules.scheduled]
         return BASE_CATEGORIES + sorted(set(extra) - set(BASE_CATEGORIES))
 
 
@@ -198,6 +227,7 @@ def load(path: str | os.PathLike[str] | None = None) -> Settings:
         raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
     rules = Rules(**{k: tuple(v) if isinstance(v, list) else v for k, v in (raw.get("rules") or {}).items()})
+    rules.scheduled = [ScheduledLoad(**k) for k in raw.get("scheduled_loads") or []]
     tariff = Tariff(**(raw.get("tariff") or {}))
     known = [KnownLoad(**k) for k in (raw.get("known_loads") or [])]
     switched = (

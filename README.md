@@ -143,6 +143,10 @@ Every chart says how to read it and has its numbers as a table. Drag across one 
 
 To show it inside Home Assistant, add a **Webpage** dashboard with that address. If you open Home Assistant over HTTPS, the page needs HTTPS too, so put it behind your reverse proxy.
 
+#### Loads on a timer
+
+Something with no sensor that switches at the same times every day, such as electric underfloor heating, can be named in `scheduled_loads` with its wattage and times (see `config.example.yaml`). A run is counted when the meter steps by about that much within a few minutes of a set time; if something else switching at the same moment hides one end, the timer's time is used. Runs go to the `heating` category unless you give another, and are listed by name in the day's events. If you change the timer, change the times too.
+
 #### Device categories
 
 The Devices tab lists every device with a power sensor (W or kW) in Home Assistant. Each socket of a power strip is listed on its own if it has its own sensor. Choose a category, or make a new one, and from the next reading Wattson counts that device exactly and takes it out of the guesswork. New categories get their own sensors in Home Assistant. Choices are kept in `data/devices.json` and win over `known_loads`.

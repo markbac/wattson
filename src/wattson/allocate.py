@@ -105,11 +105,12 @@ def allocate(
 
 def run(samples: Sequence[Sample], known: dict[str, StepSeries], floor_w: float | None, rules, tz):
     """Convenience wrapper: residual → events → classify → allocate."""
-    from .detect import classify
+    from .detect import classify, scheduled_events
 
     resid = residual_samples(samples, known)
     floor = floor_w if floor_w is not None else learn_floor(resid)
     # Pretend the window opens at the always-on level, so a load already running is still detected.
     lead = [Sample(resid[0].at - timedelta(seconds=10), floor)] if resid else []
     events = classify(find_events(lead + resid, rules.min_step_w), rules, tz)
+    events += scheduled_events(resid, rules.scheduled, tz)
     return allocate(samples, events, known, floor), events, floor

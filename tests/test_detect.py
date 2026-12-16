@@ -129,3 +129,67 @@ def test_kettle_boiled_while_the_small_heater_is_on():
     found, _ = kinds([(300, 0), *cycles, (50, 0), (100, 2500), *cycles, (600, 0)])
     assert found.count(("kettle", None)) == 1
     assert found.count(("heating", None)) == len(found) - 1 == 10
+
+
+def floor_heating(**kw):
+    from wattson.config import ScheduledLoad
+
+    return ScheduledLoad("Bathroom floor heating", 505, ["05:51-07:51", "16:51-21:51"], **kw)
+
+
+def test_scheduled_load_found_at_its_times():
+    from wattson.detect import scheduled_events
+
+    day = datetime(2026, 1, 5, 5, 0, tzinfo=UTC)
+    # On at 05:52, off at 07:50, with a kettle boiling in the middle.
+    s = signal([(52 * 60, 0), (40 * 60, 505), (150, 3005), (78 * 60 - 150, 505), (30 * 60, 0)], start=day)
+    events = scheduled_events(s, [floor_heating()], UTC)
+    assert len(events) == 1
+    e = events[0]
+    assert (e.category, e.appliance, e.watts) == ("heating", "Bathroom floor heating", 505)
+    assert e.start == day + timedelta(minutes=52) and e.end == day + timedelta(minutes=170)
+
+
+def test_scheduled_load_not_running_is_not_counted():
+    from wattson.detect import scheduled_events
+
+    s = signal([(4 * 3600, 0)], start=datetime(2026, 1, 5, 5, 0, tzinfo=UTC))
+    assert scheduled_events(s, [floor_heating()], UTC) == []
+
+
+def test_scheduled_load_hidden_switch_off_uses_the_timer():
+    from wattson.detect import scheduled_events
+
+    day = datetime(2026, 1, 5, 16, 0, tzinfo=UTC)
+    # Something else of the same size goes on as the heating goes off, so no fall is seen at 21:51.
+    s = signal([(51 * 60, 0), (6 * 3600, 505)], start=day)
+    events = scheduled_events(s, [floor_heating()], UTC)
+    assert [(e.start, e.end) for e in events] == [(day + timedelta(minutes=51), day + timedelta(hours=5, minutes=51))]
+
+
+def test_scheduled_load_still_on_ends_at_the_newest_reading():
+    from wattson.detect import scheduled_events
+
+    day = datetime(2026, 1, 5, 16, 0, tzinfo=UTC)
+    s = signal([(51 * 60, 0), (3600, 505)], start=day)
+    (e,) = scheduled_events(s, [floor_heating()], UTC)
+    assert e.end == s[-1].at + timedelta(seconds=10)
+
+
+def test_scheduled_load_allocated_as_heating():
+    from wattson.allocate import run
+
+    day = datetime(2026, 1, 5, 5, 0, tzinfo=UTC)
+    s = signal([(52 * 60, 0), (118 * 60, 505), (30 * 60, 0)], start=day)
+    allocations, _, _ = run(s, {}, 400, Rules(scheduled=[floor_heating()]), UTC)
+    mid = allocations[len(allocations) // 2]
+    assert mid.parts["heating"] == 505 and mid.parts["always_on"] == 400
+
+
+def test_scheduled_load_badly_written_times():
+    import pytest
+
+    from wattson.config import ScheduledLoad
+
+    with pytest.raises(SystemExit):
+        ScheduledLoad("x", 500, ["7am-8am"])
