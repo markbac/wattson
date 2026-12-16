@@ -34,6 +34,19 @@ def runs(states: list[tuple[datetime, str]]) -> list[tuple[datetime, datetime]]:
     return out
 
 
+def starts(states: list[tuple[datetime, str]]) -> list[datetime]:
+    """When each run began, finished or not."""
+    out, running = [], False
+    for t, state in states:
+        if state in ("unavailable", "unknown"):
+            continue
+        now = state.lower() in RUNNING
+        if now and not running:
+            out.append(t)
+        running = now
+    return out
+
+
 def _counter(history: list[tuple[datetime, str]]) -> list[tuple[datetime, float]]:
     out = []
     for t, v in history:

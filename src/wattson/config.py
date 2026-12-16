@@ -114,6 +114,7 @@ class Appliance:
     energy: str  # kWh, always rising
     water: str | None = None  # litres, always rising
     state: str | None = None  # "run" while it is running
+    category: str = "laundry"  # where the meter's big heating step early in a run is counted
 
 
 @dataclass(slots=True)

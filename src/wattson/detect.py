@@ -162,6 +162,25 @@ def _rhythmic(events: Sequence[Event], min_chain: int = 3, max_gap_s: float = 30
     return marked
 
 
+HEAT_W = (1800, 3200)  # a washing machine or dishwasher heating its water
+HEAT_S = (300, 2700)
+HEAT_AFTER = (timedelta(minutes=2), timedelta(minutes=30))  # it fills first, then heats
+
+
+def appliance_heating(events: Sequence[Event], runs: Sequence[tuple[datetime, str, str]]) -> None:
+    """Name the heating of an appliance that says when it runs: one big steady load starting soon after a run
+    begins. ``runs`` holds (start, appliance, category). A cold wash heats nothing and nothing is named."""
+    for e in events:
+        if e.category in ("ev", "kettle") or not HEAT_W[0] <= e.watts <= HEAT_W[1]:
+            continue
+        if not HEAT_S[0] <= e.seconds <= HEAT_S[1]:
+            continue
+        for start, name, category in runs:
+            if start + HEAT_AFTER[0] <= e.start <= start + HEAT_AFTER[1]:
+                e.category, e.appliance, e.session = category, name, None
+                break
+
+
 STEP_SIDE = 6  # readings either side of a switching, a minute each way
 
 

@@ -193,3 +193,37 @@ def test_scheduled_load_badly_written_times():
 
     with pytest.raises(SystemExit):
         ScheduledLoad("x", 500, ["7am-8am"])
+
+
+def test_washer_heating_named_after_a_run_starts():
+    from wattson.allocate import run
+
+    t0 = datetime(2026, 12, 7, 13, 31, tzinfo=UTC)
+    # Fills for 8 minutes, then heats at 2.36 kW for 20 minutes: too long on its own to be cooking.
+    s = signal([(480, 0), (1230, 2360), (600, 0)], start=t0)
+    _, events, _ = run(s, {}, 400, Rules(), UTC, [(t0, "Washing machine", "laundry")])
+    assert [(e.category, e.appliance) for e in events] == [("laundry", "Washing machine")]
+
+
+def test_heating_long_after_a_wash_starts_is_not_the_washer():
+    from wattson.allocate import run
+
+    t0 = datetime(2026, 12, 7, 13, 31, tzinfo=UTC)
+    s = signal([(3600, 0), (1230, 2360), (600, 0)], start=t0)
+    _, events, _ = run(s, {}, 400, Rules(), UTC, [(t0, "Washing machine", "laundry")])
+    assert [e.appliance for e in events] == [None]
+
+
+def test_run_starts_include_one_still_going():
+    from wattson.appliances import starts
+
+    t = datetime(2026, 12, 7, 13, 0, tzinfo=UTC)
+    states = [
+        (t, "stop"),
+        (t + timedelta(minutes=5), "run"),
+        (t + timedelta(minutes=6), "unavailable"),
+        (t + timedelta(minutes=7), "run"),
+        (t + timedelta(hours=1), "stop"),
+        (t + timedelta(hours=2), "run"),
+    ]
+    assert starts(states) == [t + timedelta(minutes=5), t + timedelta(hours=2)]
