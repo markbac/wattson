@@ -15,6 +15,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
+from . import __version__
 from .devices import DeviceStore, Refused
 from .timeline import Timeline
 
@@ -24,7 +25,12 @@ PAGES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    # The shared Neutralino UI kit, copied into web/nt/ by the kit's sync tool. Don't edit those files here.
+    "/nt/nt.css": ("nt/nt.css", "text/css; charset=utf-8"),
+    "/nt/nt.js": ("nt/nt.js", "text/javascript; charset=utf-8"),
+    "/nt/nt-icon.svg": ("nt/nt-icon.svg", "image/svg+xml"),
 }
+VERSION_META = b'<meta name="nt-app-version" content="" />'
 JSON_TYPE = "application/json; charset=utf-8"
 MOST_BYTES = 2000
 HEADERS = {
@@ -44,6 +50,14 @@ class Document:
         self.etag = '"' + hashlib.sha256(body).hexdigest()[:20] + '"'
 
 
+def page(name: str) -> bytes:
+    """A file of the page. The About box shows the version, so it is written into the page here."""
+    body = (files("wattson") / "web" / name).read_bytes()
+    if name == "index.html":
+        body = body.replace(VERSION_META, VERSION_META.replace(b'""', f'"{__version__}"'.encode()))
+    return body
+
+
 class Dashboard:
     def __init__(
         self,
@@ -57,9 +71,7 @@ class Dashboard:
         self.timeline = timeline
         self.devices = devices if editable else None
         self._names = {n.lower() for n in names or []}
-        self._docs = {
-            path: Document((files("wattson") / "web" / name).read_bytes(), kind) for path, (name, kind) in PAGES.items()
-        }
+        self._docs = {path: Document(page(name), kind) for path, (name, kind) in PAGES.items()}
         dashboard = self
 
         class Handler(BaseHTTPRequestHandler):

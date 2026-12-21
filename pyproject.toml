@@ -30,7 +30,7 @@ version = { attr = "wattson.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-wattson = ["web/*", "_build.json"]
+wattson = ["web/*", "web/nt/*", "_build.json"]
 
 [tool.ruff]
 line-length = 120

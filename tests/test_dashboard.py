@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 
-from wattson import views
+from wattson import __version__, views
 from wattson.ambient import Ambient
 from wattson.config import DashboardConfig, House, Settings, Tariff
 from wattson.hastats import HAStats
@@ -225,6 +225,23 @@ def test_page_has_no_inline_code_or_outside_links():
         urls = set(re.findall(r"https?://[^\s'\"`)]+", (web / name).read_text(encoding="utf-8")))
         assert urls <= {"http://www.w3.org/2000/svg"}
     assert gzip.compress(page.encode())
+
+
+def test_ui_kit_is_served_and_about_shows_the_version(site):
+    _, c = site
+    for path in ("/nt/nt.css", "/nt/nt.js", "/nt/nt-icon.svg"):
+        assert c.get(path).status_code == 200
+    assert c.get("/nt/nt-kit.json").status_code == 404
+    assert f'<meta name="nt-app-version" content="{__version__}" />' in c.get("/").text
+
+
+def test_ui_kit_has_no_inline_code_or_outside_links():
+    # The kit is copied in by its sync tool; this catches a version that would break under the security policy.
+    nt = files("wattson") / "web" / "nt"
+    assert 'style="' not in (nt / "nt.js").read_text(encoding="utf-8")
+    for name in ("nt.css", "nt.js"):
+        urls = set(re.findall(r"https?://[^\s'\"`)]+", (nt / name).read_text(encoding="utf-8")))
+        assert urls <= {"http://www.w3.org/2000/svg"}
 
 
 def test_dashboard_is_off_by_default():
