@@ -139,7 +139,7 @@ Open `http://<your server>:8094`. With `network_mode: host` (the default in `com
 | Carbon | CO₂ by fuel, and the cleanest hours |
 | Guide | Where the data comes from, what the words mean, and what to be careful with |
 
-The page uses the Neutralino UI kit, the look shared by the Neutralino apps: the ◐ button sets light or dark, colour and spacing, remembered in that browser, and the mark in the corner shows the version. Every chart says how to read it and has its numbers as a table. Drag across one to zoom in, and click a name above it to hide that line. The page loads nothing from the internet, but it has **no login**: anyone who can reach the port can see your energy use, which shows when you are home. The one thing it can change is device categories; set `editable: false` to turn that off. Don't expose it to the internet.
+The page uses the Neutralino UI kit, the look shared by the Neutralino apps: the ◐ button sets light or dark, colour and spacing, remembered in that browser, and the mark in the corner shows the version. The pages are listed down the left (behind ☰ on a phone). Every chart says how to read it and has its numbers as a table. Drag across one to zoom in, and click a name above it to hide that line. The page loads nothing from the internet, but it has **no login**: anyone who can reach the port can see your energy use, which shows when you are home. The one thing it can change is device categories; set `editable: false` to turn that off. Don't expose it to the internet.
 
 To show it inside Home Assistant, add a **Webpage** dashboard with that address. If you open Home Assistant over HTTPS, the page needs HTTPS too, so put it behind your reverse proxy.
 

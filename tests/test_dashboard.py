@@ -232,7 +232,10 @@ def test_ui_kit_is_served_and_about_shows_the_version(site):
     for path in ("/nt/nt.css", "/nt/nt.js", "/nt/nt-icon.svg"):
         assert c.get(path).status_code == 200
     assert c.get("/nt/nt-kit.json").status_code == 404
-    assert f'<meta name="nt-app-version" content="{__version__}" />' in c.get("/").text
+    page = c.get("/").text
+    assert f'<meta name="nt-app-version" content="{__version__}" />' in page
+    # The kit's page layout: tabs down the left on desktop (13 of them), behind ☰ on phones.
+    assert '<body class="nt-shell-page">' in page and '<header class="nt-top">' in page and 'class="nt-nav"' in page
 
 
 def test_ui_kit_has_no_inline_code_or_outside_links():
