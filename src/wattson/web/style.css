@@ -71,43 +71,15 @@ body {
   font: var(--nt-fs)/1.5 var(--nt-font-sans);
 }
 
-header {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  background: var(--nt-chrome);
-  border-top: 2px solid var(--nt-accent);
-  border-bottom: 1px solid var(--border);
-}
-/* The kit's header, inside Wattson's own sticky header so the tabs stay with it, lined up with the page. */
-header .nt-header { position: static; max-width: 1240px; margin: 0 auto; padding-inline: 20px; border: 0; }
+/* The kit's page layout (nt-shell-page) does the sticky header, the centred column and the pages:
+   across the top, down the left once there are 11 or more (Wattson has 13), behind ☰ on phones. */
 header h1.nt-brand { margin: 0; font-size: inherit; flex-shrink: 0; }
-nav, main { max-width: 1240px; margin: 0 auto; padding-inline: 20px; }
 #fresh { margin: 0; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-nav { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding-block: 6px; }
-/* On a narrow screen the tabs scroll sideways: fade the edge so it's plain there are more. */
-@media (max-width: 900px) { nav:not(.end) { mask-image: linear-gradient(to right, #000 85%, transparent); } }
-/* Tabs look like the kit's menu: bold, with the open one filled in the accent colour. */
-nav button {
-  flex-shrink: 0;
-  min-height: var(--nt-control-h);
-  border: 0;
-  border-radius: var(--nt-r-sm);
-  background: none;
-  color: var(--ink);
-  font: inherit;
-  font-weight: 600;
-  padding: 0 12px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-nav button:hover { background: var(--nt-accent-soft); color: var(--nt-accent); }
-nav button[aria-selected="true"] { background: var(--nt-accent); color: var(--nt-on-accent); }
 :focus-visible { outline: 2px solid var(--nt-accent); outline-offset: 2px; border-radius: 4px; }
 main:focus-visible { outline: none; }
 
-main { padding-block: 20px 60px; }
+.nt-shell-page > main { padding-bottom: 60px; }
+.nt-nav-side #about { padding-left: calc(var(--nt-inset) + var(--nt-nav-w) + var(--nt-gap)); }
 #about { padding: 0 16px 28px; text-align: center; font-size: 13px; color: var(--muted); }
 #about a { color: inherit; }
 .intro { max-width: 72ch; margin: 0 0 18px; color: var(--ink-2); }

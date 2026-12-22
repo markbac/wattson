@@ -1635,14 +1635,14 @@ function go(tab) {
 
 function drawTabs() {
   nav.replaceChildren(...Object.entries(TABS).map(([id, t]) => h("button", { role: "tab", id: `tab-${id}`, "aria-selected": String(id === ui.tab), "aria-controls": "view", tabIndex: id === ui.tab ? 0 : -1, onclick: () => go(id) }, t.name)));
-  nav.querySelector('[aria-selected="true"]').scrollIntoView({ block: "nearest", inline: "nearest" });
-  atEnd();
 }
-const atEnd = () => nav.classList.toggle("end", nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 4);
-nav.addEventListener("scroll", atEnd);
+// The kit puts the tabs down the left once there are 11 or more; then the arrow keys go up and down.
+const sideNav = () => document.body.classList.contains("nt-nav-side");
+new MutationObserver(() => nav.setAttribute("aria-orientation", sideNav() ? "vertical" : "horizontal")).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 nav.addEventListener("keydown", (e) => {
-  const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+  const move = (sideNav() ? { ArrowUp: -1, ArrowDown: 1 } : { ArrowLeft: -1, ArrowRight: 1 })[e.key];
   if (!move) return;
+  e.preventDefault();
   const ids = Object.keys(TABS);
   go(ids[(ids.indexOf(ui.tab) + move + ids.length) % ids.length]);
   setTimeout(() => document.getElementById(`tab-${ui.tab}`).focus());
