@@ -234,6 +234,7 @@ def test_ui_kit_is_served_and_about_shows_the_version(site):
     assert c.get("/nt/nt-kit.json").status_code == 404
     page = c.get("/").text
     assert f'<meta name="nt-app-version" content="{__version__}" />' in page
+    assert '<meta name="nt-app-help" content="#tab-guide" />' in page and '<template id="nt-about-more">' in page
     # The kit's page layout: tabs down the left on desktop (13 of them), behind ☰ on phones.
     assert '<body class="nt-shell-page">' in page and '<header class="nt-top">' in page and 'class="nt-nav"' in page
 
@@ -357,3 +358,15 @@ def test_unexplained_use_is_averaged_by_hour_weekdays_and_weekends_apart(tmp_pat
     assert u["weekdays"]["background"][18] == 1000 and u["weekdays"]["background"][3] == 200
     assert u["weekends"]["background"][18] == 1500
     assert u["weekdays"]["unidentified"][0] == 50
+
+
+def test_about_shows_the_build_date_when_the_build_recorded_it(tmp_path, monkeypatch):
+    from wattson import version, web
+
+    record = tmp_path / "_build.json"
+    record.write_text('{"commit": null, "built": "2026-12-22T10:15:00+00:00"}', encoding="utf-8")
+    monkeypatch.setattr(version, "RECORD", record)
+    monkeypatch.setattr(version.about, "__defaults__", (record,))
+    assert b'<meta name="nt-app-date" content="2026-12-22" />' in web.page("index.html")
+    record.unlink()
+    assert b'<meta name="nt-app-date" content="" />' in web.page("index.html")
