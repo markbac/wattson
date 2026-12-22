@@ -15,7 +15,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 
-from . import __version__
+from . import __version__, version
 from .devices import DeviceStore, Refused
 from .timeline import Timeline
 
@@ -31,6 +31,7 @@ PAGES = {
     "/nt/nt-icon.svg": ("nt/nt-icon.svg", "image/svg+xml"),
 }
 VERSION_META = b'<meta name="nt-app-version" content="" />'
+DATE_META = b'<meta name="nt-app-date" content="" />'
 JSON_TYPE = "application/json; charset=utf-8"
 MOST_BYTES = 2000
 HEADERS = {
@@ -55,6 +56,8 @@ def page(name: str) -> bytes:
     body = (files("wattson") / "web" / name).read_bytes()
     if name == "index.html":
         body = body.replace(VERSION_META, VERSION_META.replace(b'""', f'"{__version__}"'.encode()))
+        built = (version.about()["built"] or "")[:10]  # the Docker build's date; unknown elsewhere
+        body = body.replace(DATE_META, DATE_META.replace(b'""', f'"{built}"'.encode()))
     return body
 
 
