@@ -598,6 +598,9 @@ function car() {
   const perHour = Array.from({ length: 24 }, (_, i) => sum(days.map((d) => (d.e.ev_hh[2 * i] ?? 0) + (d.e.ev_hh[2 * i + 1] ?? 0))));
   const pence = use ? (100 * cost) / use : 0;
   const t = H.tariff;
+  const cars = carParts(days);
+  const lastCar = H.cars?.charges.findLast((c) => c.start < last.ended && c.end > last.started)?.car;
+  const partsOf = (k, whole) => (cars.length ? cars.map((c) => ({ name: c.name, color: c.color, get: (d) => c.of(d)[k] })) : [{ name: "Car", color: C.car, get: whole }]);
   return [
     intro("What charging the car costs, when it happens, and how that compares with petrol."),
     about("car"),
@@ -606,14 +609,21 @@ function car() {
       tile("Put into the car", kwh(use), `Over ${days.length} days`),
       tile("Cost", gbp(cost), `${num(pence, 1)}p per kWh on average`),
       tile("At the full rate it would be", gbp((use * t.full_p) / 100), `Smart charging saved ${gbp((use * t.full_p) / 100 - cost)}`),
-      tile("Last charge", gbp(last.value), `${kwh(last.kwh)} from ${clock(last.started, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`),
+      tile("Last charge", gbp(last.value), `${lastCar ? `${lastCar}, ` : ""}${kwh(last.kwh)} from ${clock(last.started, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}`),
     ),
     grid(
+      cars.length ? perCar(cars, days) : null,
       columnCard({
-        wide: true, title: "Energy into the car", days, fmt: kwh, axis: kwhAxis,
-        parts: [{ name: "Car", color: C.car, get: (d) => d.e.ev }],
+        wide: true, title: cars.length > 1 ? "Energy into each car" : "Energy into the car", days, fmt: kwh, axis: kwhAxis,
+        parts: partsOf(0, (d) => d.e.ev),
         how: ["This is what Octopus bills as car charging, taken from your charger's smart schedule. A charge that runs past midnight counts on both days.", SETTLED],
       }),
+      cars.length ? columnCard({
+        wide: true, title: "Cost of charging each car", days, fmt: gbp, axis: gbpAxis,
+        parts: partsOf(1, (d) => d.e.ev_gbp),
+        how: ["What Octopus charged for each half hour the car was charging, without the standing charge.", SETTLED],
+      }) : null,
+      cars.length ? chargeList(days) : null,
       card({
         title: "When the car charges",
         says: "Energy by hour of the day, for the period chosen above.",
@@ -624,6 +634,56 @@ function car() {
       perMile(pence),
     ),
   ];
+}
+
+const CAR_COLORS = [C.car, "var(--c7)", "var(--c4)", "var(--c5)"];
+const NOT_KNOWN = "Car not known";
+
+/** Each car charged in these days, and what no car could be put to: { name, color, of(day) -> [kWh, pounds] }. */
+function carParts(days) {
+  // Colours go by first appearance in the whole record, so a car keeps its colour whatever period is shown.
+  const names = [...new Set((data.history.cars?.charges ?? []).map((c) => c.car))];
+  const seen = names.filter((n) => days.some((d) => d.e.cars?.[n]));
+  if (!seen.length) return [];
+  const rest = (d) => [0, 1].map((k) => Math.max(0, [d.e.ev, d.e.ev_gbp][k] - sum(Object.values(d.e.cars ?? {}).map((c) => c[k]))));
+  const out = seen.map((n) => ({ name: n, color: CAR_COLORS[names.indexOf(n) % CAR_COLORS.length], of: (d) => d.e.cars?.[n] ?? [0, 0] }));
+  if (sum(days.map((d) => rest(d)[0])) > 0.5) out.push({ name: NOT_KNOWN, color: C.grey, of: rest });
+  return out;
+}
+
+/** The charges that began in the days shown. */
+function chargesIn(days) {
+  const from = days[0]?.d ?? "", to = days.at(-1)?.d ?? "";
+  const localDay = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: data.history.timezone });
+  return data.history.cars.charges.filter((c) => localDay(c.start) >= from && localDay(c.start) <= to);
+}
+
+const pencePer = (kWh, pounds) => (kWh > 0.05 ? `${num((100 * pounds) / kWh, 1)}p` : null);
+const chargeTime = (t) => clock(t, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+function perCar(cars, days) {
+  const list = chargesIn(days), full = data.history.tariff.full_p;
+  const rows = cars.map((c) => {
+    const use = sum(days.map((d) => c.of(d)[0])), cost = sum(days.map((d) => c.of(d)[1]));
+    const mine = list.filter((x) => x.car === c.name), known = c.name !== NOT_KNOWN;
+    return [c.name, kwh(use), gbp(cost), pencePer(use, cost), gbp((use * full) / 100 - cost), known ? num(mine.length) : null, mine.length ? kwh(sum(mine.map((x) => x.kwh)) / mine.length) : null, mine.length ? chargeTime(mine.at(-1).start) : null];
+  });
+  const top = cars.filter((c) => c.name !== NOT_KNOWN).map((c) => [c.name, sum(days.map((d) => c.of(d)[1]))]).sort((a, b) => b[1] - a[1]);
+  const since = data.history.cars.since;
+  return h("section", { class: "card wide" },
+    h("h3", {}, "Each car"),
+    h("p", { class: "says" }, top.length > 1 ? `${top[0][0]} cost the most: ${gbp(top[0][1])}, against ${gbp(top[1][1])} for ${top[1][0]}.` : `Only ${top[0][0]} charged in this period.`),
+    table({ head: ["Car", "Energy", "Cost", "Per kWh", "Saved against the full rate", "Charges", "Usual charge", "Last plugged in"], rows }),
+    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
+      h("p", {}, `Your charging app records which car was plugged in, from ${longDay(since)}. Wattson matches those times to the half hours Octopus billed as car charging, so the cars add up to the bill. Anything before that, or with no car recorded, is "${NOT_KNOWN}".`),
+      h("p", {}, "A charge counts from plugging in to unplugging, on the day it was plugged in. If the cars were swapped within a half hour, it goes to the one plugged in for longer."))));
+}
+
+function chargeList(days) {
+  const list = chargesIn(days).slice(-15).reverse();
+  return h("section", { class: "card wide" },
+    h("h3", {}, "Latest charges"), h("p", { class: "says" }, "Octopus settles a day or two later, so the newest charge can be missing or still growing."),
+    list.length ? table({ head: ["Plugged in", "Unplugged", "Car", "Energy", "Cost", "Per kWh"], rows: list.map((c) => [chargeTime(c.start), chargeTime(c.end), c.car, kwh(c.kwh), gbp(c.gbp), pencePer(c.kwh, c.gbp)]) }) : h("p", { class: "empty" }, "No charges in this period."));
 }
 
 function perMile(pence) {

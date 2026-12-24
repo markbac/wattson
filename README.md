@@ -132,7 +132,7 @@ Open `http://<your server>:8094`. With `network_mode: host` (the default in `com
 | Appliances and lights | What each smart light costs, and each run of appliances that report to Home Assistant |
 | Devices | Every plug, socket and appliance that measures its own power: name it, choose its category, see what it costs and how its use changes over time |
 | Gas and heating | Gas against the weather, when the boiler runs, and how each room holds its heat |
-| Car | What charging costs and when, and the cost per mile against petrol |
+| Car | What charging costs and when, for each car if you have more than one, and the cost per mile against petrol |
 | Bill | How this bill is adding up, and each month for a year or more |
 | Forecast | The next two weeks and twelve months, and how good past forecasts would have been |
 | Savings | Try out moving use overnight, a lower thermostat, a home battery, solar panels or a flat tariff on your own use |
@@ -142,6 +142,17 @@ Open `http://<your server>:8094`. With `network_mode: host` (the default in `com
 The page uses the Neutralino UI kit, the look shared by the Neutralino apps: the ◐ button sets light or dark, colour and spacing, remembered in that browser, and the mark in the corner shows the version. The pages are listed down the left (behind ☰ on a phone). Every chart says how to read it and has its numbers as a table. Drag across one to zoom in, and click a name above it to hide that line. The page loads nothing from the internet, but it has **no login**: anyone who can reach the port can see your energy use, which shows when you are home. The one thing it can change is device categories; set `editable: false` to turn that off. Don't expose it to the internet.
 
 To show it inside Home Assistant, add a **Webpage** dashboard with that address. If you open Home Assistant over HTTPS, the page needs HTTPS too, so put it behind your reverse proxy.
+
+#### More than one car
+
+The meter and the charger can't tell cars apart. If [ohme-car-selector](https://github.com/markbac/ohme-car-selector) runs on your network, it records which car was plugged in, and Wattson can split the Car tab by car: energy, cost, price per kWh, number of charges and each charge. Give its address in `config.yaml`:
+
+```yaml
+house:
+  car_sessions: http://192.168.1.10:8095
+```
+
+The app must let Wattson in without a password: list the network Wattson calls from in its `WEB_TRUSTED_NETWORKS`. Times are matched to the half hours Octopus bills as car charging, so the cars add up to the bill. They are kept in `data/cars.json`. Charging from before the app started recording shows as "Car not known".
 
 #### Loads on a timer
 

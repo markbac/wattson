@@ -13,6 +13,7 @@ from statistics import mean, median, pstdev
 from . import sun
 from .analytics import fit_line
 from .appliances import LOOK_BACK, ApplianceLog, summary
+from .cars import CarLog
 from .config import Settings
 from .devices import DeviceStore, find, over_time, signal_choices, switchables, usage
 from .hastats import HAStats
@@ -528,6 +529,7 @@ class HouseInsights:
         self.weather: OpenMeteo | None = None
         if s.house.weather_service and lat is not None and lon is not None:
             self.weather = OpenMeteo(lat, lon, s.state_dir / "weather.json")
+        self.cars = CarLog(s.state_dir / "cars.json", s.house.car_sessions) if s.house.car_sessions else None
         charger = next((k for k in s.known_loads if k.category == "ev"), None)
         self._charger = charger.entity_id if charger else None
         self._charger_scale = 1.0 if charger and charger.unit.lower() == "kw" else 0.001
@@ -591,6 +593,12 @@ class HouseInsights:
             self._refresh_runs(now)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not read appliance runs: %s", type(e).__name__)
+
+        if self.cars is not None:
+            try:
+                self.cars.refresh()
+            except Exception as e:  # noqa: BLE001 - the sessions already saved still count
+                log.warning("Could not read which car was charging: %s", type(e).__name__)
 
         try:
             self._refresh_devices(now)
