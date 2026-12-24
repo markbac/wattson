@@ -69,6 +69,7 @@ scheduled_loads: []
 #       state: sensor.washing_machine_machine_state
 #   weather_service: open-meteo              # 16-day forecast, normal weather and solar. Sends the house's
 #                                            # position, rounded to about 10 km, to open-meteo.com
+#   car_sessions: http://192.168.1.10:8095  # ohme-car-selector, which records the car on the charger: stats per car
 #   bill_day: 1                              # day of the month your bill starts
 #   boiler_efficiency: 0.85
 

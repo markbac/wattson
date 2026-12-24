@@ -127,6 +127,7 @@ class House:
     carbon_intensity: str | None = None  # gCO2/kWh of the grid
     appliances: dict[str, Appliance] = field(default_factory=dict)  # a name may also give just the energy sensor
     weather_service: str | None = None  # "open-meteo": sees the house's position to about 10 km
+    car_sessions: str | None = None  # address of an app that records which car was on the charger
     dispatching: str = "binary_sensor.octopus_energy_*_intelligent_dispatching"
     bill_day: int = 1  # day of the month a bill starts, 1 to 28
     boiler_efficiency: float = 0.85
@@ -136,6 +137,8 @@ class House:
             raise SystemExit("house.bill_day must be between 1 and 28")
         if self.weather_service not in (None, "open-meteo"):
             raise SystemExit('house.weather_service can only be "open-meteo"')
+        if self.car_sessions and not self.car_sessions.startswith(("http://", "https://")):
+            raise SystemExit("house.car_sessions must start with http:// or https://")
         self.appliances = {
             n: a if isinstance(a, Appliance) else Appliance(a) if isinstance(a, str) else Appliance(**a)
             for n, a in self.appliances.items()

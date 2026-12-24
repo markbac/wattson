@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from statistics import mean, median
 
 from .appliances import monthly
+from .cars import charges, match
 from .house import (
     GAS_G_PER_KWH,
     HouseInsights,
@@ -62,8 +63,20 @@ def has_split(d: MeterDay) -> bool:
     return d.pence is not None
 
 
-def day_records(h: HouseInsights, now: datetime) -> list[dict]:
-    """One record per settled day: use, cost, weather, rooms and carbon."""
+def _by_car(d: MeterDay, matched: dict) -> dict[str, list[float]]:
+    """Each car's share of the day: [kWh, pounds]."""
+    out: dict[str, list[float]] = {}
+    for r in d.rows:
+        if (s := matched.get(r.at)) is not None:
+            x = out.setdefault(s.car, [0.0, 0.0])
+            x[0] += r.ev_kwh
+            x[1] += r.ev_pence / 100
+    return {car: [_r(kwh, 3), _r(gbp, 4)] for car, (kwh, gbp) in out.items()}
+
+
+def day_records(h: HouseInsights, now: datetime, matched: dict | None = None) -> list[dict]:
+    """One record per settled day: use, cost, weather, rooms and carbon. ``matched`` says whose each half hour
+    of car charging was."""
     tz, house = h.rates.tz, h.s.house
     elec = {d.day: d for d in h.meter.complete_days("electricity")}
     gas = {d.day: d for d in h.meter.complete_days("gas")}
@@ -99,6 +112,8 @@ def day_records(h: HouseInsights, now: datetime) -> list[dict]:
                     "ev_hh": _half_hours(e, tz, lambda r: r.ev_kwh),
                     "p": _half_hours(e, tz, lambda r: r.pence / r.kwh if r.kwh > 0.01 else None),
                 }
+                if cars := _by_car(e, matched or {}):
+                    rec["e"]["cars"] = cars
             known = [(r, intensity[t]) for r in e.rows if (t := r.at.replace(minute=0)) in intensity]
             if len(known) >= 0.8 * len(e.rows):
                 usual = mean(g for _, g in known)
@@ -763,10 +778,17 @@ def history(
         "lights": [x for x in switched if not x.get("signal")],
         "linked": [x for x in switched if x.get("signal")],
         "car_30d": car_days(elec),
+        "cars": None,
         "appliances": appliances(h),
         "devices": h.devices.view()["devices"] if h.devices else [],
         "average_p": unit_price(elec, 30),
     }
+    matched = {}
+    if h.cars is not None and (sessions := h.cars.sessions):
+        rows = [r for d in elec if has_split(d) for r in d.rows]
+        matched = match(rows, sessions)
+        since = sessions[0].start.astimezone(tz).date().isoformat()
+        extra["cars"] = {"since": since, "charges": charges(rows, matched)}
     t = h.rates.fallback
     return {
         "generated": now.isoformat(),
@@ -795,7 +817,7 @@ def history(
         },
         "insights": {k: {"value": v, **a} for k, (v, a) in ins.items()},
         "findings": findings(ins, extra),
-        "days": day_records(h, now),
+        "days": day_records(h, now, matched),
         "recent": recent_hours(h, now),
         **extra,
     }
