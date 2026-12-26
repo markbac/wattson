@@ -143,6 +143,17 @@ The page uses the Neutralino UI kit, the look shared by the Neutralino apps: the
 
 To show it inside Home Assistant, add a **Webpage** dashboard with that address. If you open Home Assistant over HTTPS, the page needs HTTPS too, so put it behind your reverse proxy.
 
+#### A small feed for wall displays
+
+`/api/meter.json` is a few numbers for an ESP32 or other small screen, so it needs no Home Assistant token. It passes on what the Octopus Energy integration has, refreshed about once a minute:
+
+```json
+{"elec": {"w": 1176, "w_at": 1798284241, "kwh": 11.36, "gbp": 4.52, "at": 1798284241, "est": true},
+ "gas": {"kwh": 0.12, "gbp": 0.3, "at": 1798283792}}
+```
+
+`w` is the electricity in use now, and the rest is today so far, with costs including the standing charge. Times are Unix seconds, so a display can show when a figure is old. Anything not known is `null`. `est` is true if readings arrived late: their use is then counted in a later half hour, so the cost may be at the wrong price.
+
 #### More than one car
 
 The meter and the charger can't tell cars apart. If [ohme-car-selector](https://github.com/markbac/ohme-car-selector) runs on your network, it records which car was plugged in, and Wattson can split the Car tab by car: energy, cost, price per kWh, number of charges and each charge. Give its address in `config.yaml`:

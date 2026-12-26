@@ -19,6 +19,7 @@ from .homeassistant import HomeAssistant
 from .house import HouseInsights
 from .ledger import Ledger
 from .meter import MeterStore
+from .meterfeed import MeterFeed
 from .models import Sample
 from .octopus import Octopus
 from .publish import Publisher
@@ -470,6 +471,7 @@ def main() -> None:
         web.put("about", version.about())
         web.start()
     meter, stats = MeterStore(s.state_dir / "meter.json", tz), HAStats(s.ha_url, s.ha_token)
+    feed = MeterFeed(ha, web, tz) if web is not None else None
     house = HouseInsights(s, meter, stats, rates, lat, lon, ha, timeline, devices)
     pub = Publisher(s)
     pub.connect()
@@ -510,9 +512,11 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001 - keep the service alive; next poll retries
             log.exception("Poll failed")
             heartbeat.beat(octo.http, s.heartbeat_url, False, f"Poll failed: {type(e).__name__}")
-        for _ in range(s.poll_minutes * 60):
+        for second in range(s.poll_minutes * 60):
             if stop:
                 break
+            if feed is not None and second % 60 == 0:
+                feed.refresh(datetime.now(UTC))
             time.sleep(1)
     if isinstance(tempest, TempestListener):
         tempest.close()
