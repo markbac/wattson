@@ -243,6 +243,17 @@ def usage(
     return out
 
 
+def typical(found: Iterable[dict], means: dict[str, dict[datetime, float]]) -> dict[str, dict]:
+    """What each device draws on average whenever it reports, and when it last did. Needs a day of readings."""
+    out = {}
+    for d in found:
+        hours, each = means.get(d["entity"]) or {}, watts_each(d["unit"], d.get("full_w"))
+        if len(hours) >= 24 and each:
+            seen = (max(hours) + HOUR).isoformat()
+            out[d["entity"]] = {"watts": round(sum(hours.values()) / len(hours) * each, 1), "seen": seen}
+    return out
+
+
 def over_time(
     found: Iterable[dict],
     means: dict[str, dict[datetime, float]],
@@ -287,6 +298,7 @@ class DeviceStore:
         self._found: list[dict] = []
         self._usage: dict[str, dict] = {}
         self._trend: dict[str, dict[str, list[list]]] = {"days": {}, "hours": {}}
+        self._typical: dict[str, dict] = {}  # entity -> its average watts, and when it last reported
         self._switchables: list[dict] = []
         self._estimates: list[dict] = [dict(x) for x in STARTING_ESTIMATES]
         self._signals: dict[str, dict] = {}  # entity -> name and category
@@ -308,7 +320,7 @@ class DeviceStore:
                 if c["category"]:
                     # The rating as Home Assistant has it now, else as it was when chosen.
                     full = (found.get(e) or {}).get("full_w") or c.get("full_w")
-                    out.append(KnownLoad(e, c["category"], c["unit"], full))
+                    out.append(KnownLoad(e, c["category"], c["unit"], full, (c.get("offline") or {}).get("watts")))
             return out
 
     def upses(self) -> list[dict]:
@@ -331,8 +343,20 @@ class DeviceStore:
         trend: dict | None = None,
         lights: list[dict] | None = None,
         signals: list[dict] | None = None,
+        usual: dict[str, dict] | None = None,
     ) -> None:
         with self._lock:
+            self._typical = usual or {}
+            # Kept in the file, because Home Assistant may have no readings left after a long time offline.
+            newer = {
+                e: self._typical[e]
+                for e, c in self._chosen.items()
+                if c.get("offline") and e in self._typical and c["offline"] != self._typical[e]
+            }
+            if newer:
+                for e, x in newer.items():
+                    self._chosen[e]["offline"] = dict(x)
+                self._save()
             self._found, self._usage, self._trend = found, used, trend or {"days": {}, "hours": {}}
             if lights is not None:
                 self._switchables = lights
@@ -389,6 +413,8 @@ class DeviceStore:
                         "from_config": chosen is None and base is not None,
                         "used": self._usage.get(d["entity"]),
                         "feeds": list((chosen or {}).get("feeds") or []),
+                        "stays_on": bool((chosen or {}).get("offline")),
+                        "usual": (chosen or {}).get("offline") or self._typical.get(d["entity"]),
                     }
                 )
             return {
@@ -425,6 +451,9 @@ class DeviceStore:
                 self._check_overlap(device, found)
             before = self._chosen.get(device["entity"]) or {}
             feeds = self._feeds(change["feeds"], device["entity"]) if "feeds" in change else before.get("feeds") or []
+            offline = (
+                self._offline(change["stays_on"], device["entity"]) if "stays_on" in change else before.get("offline")
+            )
             self._labels = labels
             self._chosen[device["entity"]] = {
                 "category": category,
@@ -432,6 +461,7 @@ class DeviceStore:
                 "unit": device["unit"],
                 **({"full_w": device["full_w"]} if device.get("full_w") else {}),
                 **({"feeds": feeds} if feeds else {}),
+                **({"offline": offline} if offline else {}),
             }
             self._save()
 
@@ -488,6 +518,17 @@ class DeviceStore:
                 self._signals[eid] = {"name": _text(change.get("name")), "category": category}
             self._labels = labels
             self._save()
+
+    def _offline(self, raw: object, entity: str) -> dict | None:
+        """For a device that stays on when its sensor drops off, such as a fridge: what to take as its power then."""
+        if not isinstance(raw, bool):
+            raise Refused("That isn't a change Wattson understands.")
+        if not raw:
+            return None
+        known = (self._chosen.get(entity) or {}).get("offline") or self._typical.get(entity)
+        if not known:
+            raise Refused("Wattson needs a day of its readings first, to know what it usually draws.")
+        return dict(known)
 
     def _feeds(self, raw: object, plug: str) -> list[str]:
         """Lights and sockets a device feeds. Each can be fed by one device only, as it is measured there."""

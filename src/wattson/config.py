@@ -22,6 +22,7 @@ class KnownLoad:
     category: str
     unit: str = "W"  # "W", "kW", or "%" of ``full_w`` for a UPS that reports only its load
     full_w: float | None = None
+    offline_w: float | None = None  # taken as its power while its sensor is offline; None = counts as nothing
 
 
 def watts_each(unit: str, full_w: float | None = None) -> float | None:

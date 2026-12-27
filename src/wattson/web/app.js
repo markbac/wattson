@@ -850,6 +850,9 @@ function forecastTab() {
 }
 
 const SETTLED_DAYS = 7; // a device measured for less than this isn't stretched to a year
+// A device set to count while its sensor is offline, and offline now.
+const assumed = (d) => d.watts == null && d.stays_on && d.category && d.usual;
+const lastSeen = (d) => new Date(d.usual.seen).toLocaleDateString("en-GB", { day: "numeric", month: "long" });
 const since = (d) => (d.used?.days ? (d.used.days >= 29 ? "30 days" : d.used.days >= 1 ? `${num(d.used.days)} day${Math.round(d.used.days) === 1 ? "" : "s"}` : "under a day") : null);
 
 function devicesTab() {
@@ -907,7 +910,7 @@ function inventoryCard() {
   section("Measured by a plug or its own sensor", "Exact. What's on a plug is part of its figure, so it isn't counted twice.");
   for (const d of top) {
     const n = d.used && d.used.days >= SETTLED_DAYS ? d.used.gbp_per_year : null;
-    rows.push({ what: plugName(d), room: d.area, cat: d.category ? catName(d.category) : "Not separated", how: d.category ? "Measured" : "Measured, not separated", power: d.watts == null ? "Offline" : watts(d.watts), hours: "", year: n != null ? yearOf(n) : since(d) ? `measured ${since(d)}` : "", edit: edit(`dev-${d.entity}`) });
+    rows.push({ what: plugName(d), room: d.area, cat: d.category ? catName(d.category) : "Not separated", how: assumed(d) ? `Estimated from its average: offline since ${lastSeen(d)}` : d.category ? "Measured" : "Measured, not separated", power: assumed(d) ? `about ${watts(d.usual.watts)}` : d.watts == null ? "Offline" : watts(d.watts), hours: "", year: n != null ? yearOf(n) : since(d) ? `measured ${since(d)}` : "", edit: edit(`dev-${d.entity}`) });
     for (const e of d.feeds ?? []) lightRow(e, true);
     for (const x of est.filter((x) => x.on === d.entity)) estRow(x, true);
   }
@@ -1020,6 +1023,7 @@ function plugsCard(groups) {
       h("p", {}, "A device with a category is measured, so Wattson subtracts it before working out the rest. That makes the other categories more accurate too: most of what you separate here comes out of Background and Always-on."),
       h("p", {}, "Changes count from the next reading, within about five minutes. Days already recorded stay as they were. Each category you add also gets its own power, energy and cost sensors in Home Assistant."),
       h("p", {}, "For a power strip, give each socket its own category, or the whole strip one, but not both: its total already includes the sockets. A device left as Not separated is still in your bill, just not shown on its own."),
+      h("p", {}, "A device whose sensor goes offline counts as using nothing. For one that is still running then, such as a fridge that loses its connection, tick that it stays on, and Wattson uses the average of what it has reported until it is back. Don't tick it for something that is off when it is offline."),
       h("p", {}, "A UPS counts everything plugged into it. If one of those things also has its own smart plug, give only one of them a category, or it is counted twice."))));
 }
 
@@ -1066,7 +1070,7 @@ function deviceRow(d, whole, meta) {
   async function save(created) {
     status.className = "saved";
     status.textContent = "Saving…";
-    const body = { entity: d.entity, name: name.value, feeds: [...ticks.querySelectorAll("input:checked")].map((x) => x.value), ...(created ? { new_category: created } : { category: pick.value === NEW ? d.category : pick.value || null }) };
+    const body = { entity: d.entity, name: name.value, feeds: [...ticks.querySelectorAll("input:checked")].map((x) => x.value), ...(stays && stays.checked !== Boolean(d.stays_on) ? { stays_on: stays.checked } : {}), ...(created ? { new_category: created } : { category: pick.value === NEW ? d.category : pick.value || null }) };
     try {
       const r = await fetch("api/device", { method: "POST", headers: { "Content-Type": "application/json", "X-Wattson": "1" }, body: JSON.stringify(body) });
       const answer = await r.json();
@@ -1079,6 +1083,7 @@ function deviceRow(d, whole, meta) {
       status.classList.add("bad");
       status.textContent = e instanceof TypeError || e instanceof SyntaxError ? "Couldn't reach Wattson, so nothing was saved." : e.message;
       pick.value = d.category ?? "";
+      if (stays) stays.checked = Boolean(d.stays_on);
       adding.hidden = true;
     }
   }
@@ -1088,11 +1093,13 @@ function deviceRow(d, whole, meta) {
     setTimeout(() => pick.focus({ preventScroll: true }));
   }
   const ticks = feedsPicker(d, () => save());
-  const now = d.watts == null ? "Offline" : `${watts(d.watts)} now`;
+  const stays = d.category && (d.usual || d.stays_on) ? h("input", { type: "checkbox", checked: d.stays_on ? true : null, onchange: () => save() }) : null;
+  const now = assumed(d) ? `Offline since ${lastSeen(d)}, so counted at its average, about ${watts(d.usual.watts)}` : d.watts == null ? "Offline" : `${watts(d.watts)} now`;
   const used = d.used ? `${kwh(d.used.kwh)} and ${gbp(d.used.gbp)} in ${d.used.days >= 29 ? "30 days" : d.used.days >= 1 ? `${num(d.used.days)} day${Math.round(d.used.days) === 1 ? "" : "s"}` : "under a day"}` : "No history yet";
   return h("div", { class: "device", id: `dev-${d.entity}` },
     h("div", { class: "what" }, h("b", {}, whole ? `${d.label}: the whole strip` : d.label), meta ? h("p", {}, meta) : null, h("p", {}, `${now}. ${used}.${d.from_config ? " Set in config.yaml." : ""}${d.full_w ? ` The UPS reports how loaded it is, as a share of its ${num(d.full_w)} W rating, so this goes up in steps of about ${num(d.full_w / 100)} W.` : ""}`)),
-    h("label", {}, whole ? "What it's for" : "What it is", name), h("label", {}, "Category", pick), adding, ticks, status);
+    h("label", {}, whole ? "What it's for" : "What it is", name), h("label", {}, "Category", pick), adding,
+    stays ? h("div", { class: "feeds" }, h("label", { class: "tick" }, stays, `It stays on when its sensor is offline: count it at its average (${watts(d.usual.watts)}) then`)) : null, ticks, status);
 }
 
 // Lights and sockets this device feeds. They are counted in its reading, so Wattson learns their wattage there
@@ -1627,7 +1634,7 @@ function topologyTab() {
     const kids = [...(d.feeds ?? []).map(leaf), ...estimates().filter((x) => x.on === d.entity).map(guess)];
     const used = sum(kids.map((k) => k.w));
     if (kids.length) kids.push({ name: "Everything else on it", w: Math.max(0, w(d) - used), note: "standby, controllers, anything not ticked or estimated", colour: colour(d.category) });
-    return { name: deviceName(d), w: w(d), note: catName(d.category), colour: colour(d.category), kids };
+    return { name: deviceName(d), w: w(d), note: `${catName(d.category)}${assumed(d) ? ", estimated while its sensor is offline" : ""}`, colour: colour(d.category), kids };
   };
   const rooms = new Map();
   for (const d of measured) rooms.set(d.area ?? "No room", [...(rooms.get(d.area ?? "No room") ?? []), d]);

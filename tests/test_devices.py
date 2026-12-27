@@ -10,8 +10,9 @@ from tests.test_cycle import NOW, FakeHA, FakeOctopus, FakePub
 from wattson import main
 from wattson.allocate import StepSeries
 from wattson.config import BASE_CATEGORIES, KnownLoad, Settings, Tariff
-from wattson.devices import DeviceStore, Refused, find, usage
+from wattson.devices import DeviceStore, Refused, find, typical, usage
 from wattson.hastats import HAStats
+from wattson.homeassistant import HomeAssistant
 from wattson.ledger import Ledger
 from wattson.publish import Publisher
 from wattson.tariff import Rates
@@ -458,3 +459,71 @@ def test_the_page_can_link_a_signal(site):
     s.set_found(s._found, {}, None, None, [{"entity": "device_tracker.rowan_pc", "name": "ROWAN-PC", "kind": "x"}])
     r = c.post("/api/device", json={"signal": "device_tracker.rowan_pc", "category": "computing"}, headers=OURS)
     assert r.status_code == 200 and r.json()["signals"][0]["entity"] == "device_tracker.rowan_pc"
+
+
+# Devices that stay on while their sensor is offline
+
+
+def readings(hours=48, watts=30.0):
+    return {NOW - timedelta(days=9, hours=h): watts + (h % 2) * 10 for h in range(hours)}
+
+
+def reported(s, means):
+    s.set_found(home(), {}, usual=typical(home(), means))
+
+
+def test_a_device_that_stays_on_keeps_its_average_when_its_readings_are_gone(tmp_path):
+    s = store(tmp_path)
+    change = {"entity": "sensor.plug_power", "category": "refrigeration", "stays_on": True}
+    with pytest.raises(Refused, match="a day of its readings"):
+        s.assign(change)
+    reported(s, {"sensor.plug_power": readings(23)})
+    with pytest.raises(Refused):
+        s.assign(change)
+    reported(s, {"sensor.plug_power": readings()})
+    s.assign(change)
+    assert s.loads() == [KnownLoad("sensor.plug_power", "refrigeration", "W", None, 35.0)]
+    s.assign({"entity": "sensor.plug_power", "category": "refrigeration", "name": "Fridge"})  # a rename keeps it
+    reported(s, {})
+    again = store(tmp_path)
+    assert again.loads()[0].offline_w == 35.0
+    shown = next(d for d in again.view()["devices"] if d["entity"] == "sensor.plug_power")
+    assert shown["stays_on"] and shown["usual"]["seen"] == (NOW - timedelta(days=9) + timedelta(hours=1)).isoformat()
+    reported(again, {"sensor.plug_power": readings(watts=50.0)})  # it came back and draws more now
+    assert store(tmp_path).loads()[0].offline_w == 55.0
+    again.assign({"entity": "sensor.plug_power", "category": "refrigeration", "stays_on": False})
+    assert again.loads()[0].offline_w is None
+    with pytest.raises(Refused):
+        again.assign({**change, "stays_on": "yes"})
+
+
+def test_typical_power_is_in_watts():
+    assert typical(home(), {"sensor.ev_power": dict.fromkeys(readings(24), 7.0)})["sensor.ev_power"]["watts"] == 7000.0
+
+
+@pytest.mark.parametrize(
+    ("history", "before", "after"),
+    [
+        (None, 34.0, 34.0),  # Home Assistant has nothing at all
+        ([(-30, "unavailable")], 34.0, 34.0),  # began in the middle of the time asked for
+        ([(-60, "90"), (-20, "unavailable")], 90.0, 34.0),
+        ([(-60, "unavailable"), (-20, "0")], 34.0, 0.0),  # back, and its compressor is off
+    ],
+)
+def test_offline_time_counts_at_the_average_and_readings_win(history, before, after):
+    class HA(HomeAssistant):
+        def __init__(self):
+            pass
+
+        def _history(self, ids, start, end):
+            pts = [(NOW + timedelta(minutes=m), v) for m, v in history or []]
+            return {"sensor.fridge": pts, "sensor.washer": pts} if pts else {}
+
+    loads = [KnownLoad("sensor.fridge", "refrigeration", offline_w=34.0), KnownLoad("sensor.washer", "laundry")]
+    each = {}
+    out = HA().known_series(loads, NOW - timedelta(hours=1), NOW, each)
+    fridge = out["refrigeration"]
+    assert (fridge.at(NOW - timedelta(minutes=40)), fridge.at(NOW)) == (before, after)
+    assert each["sensor.fridge"].at(NOW) == after
+    if history and history[-1][1] == "unavailable":
+        assert out["laundry"].at(NOW) == 0.0  # nothing is assumed for a device that wasn't ticked
