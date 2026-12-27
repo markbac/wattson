@@ -173,6 +173,8 @@ Something with no sensor that switches at the same times every day, such as elec
 
 The Devices tab lists every device with a power sensor (W or kW) in Home Assistant. Each socket of a power strip is listed on its own if it has its own sensor. Choose a category, or make a new one, and from the next reading Wattson counts that device exactly and takes it out of the guesswork. New categories get their own sensors in Home Assistant. Choices are kept in `data/devices.json` and win over `known_loads`.
 
+A device whose sensor is offline counts as using nothing. If it is really still running, such as a fridge that keeps losing its connection, tick "It stays on when its sensor is offline": Wattson then uses the average of what it has reported, from its first full day of readings, and says so on the page.
+
 For a strip, use the sockets or the whole strip, not both, or they would be counted twice. Days already recorded don't change.
 
 The chart of each device over time comes from Home Assistant's long-term statistics, up to 400 days back, so it needs a sensor with a `state_class`. Home Assistant gets sensors per category only, not per device.

@@ -67,20 +67,22 @@ class HomeAssistant:
         grouped: dict[str, list[list[tuple[datetime, float]]]] = {}
         for load in loads:
             hist = by_entity.get(load.entity_id)
-            if hist is None:
+            if hist is None and load.offline_w is None:
                 log.warning("No history for %s", load.entity_id)
                 continue
             scale = watts_each(load.unit, load.full_w)
             if scale is None:
                 log.warning("%s isn't in watts", load.entity_id)
                 continue
+            away = load.offline_w or 0.0  # its power while unavailable or unknown
             pts = []
-            for t, state in hist:
+            for t, state in hist or []:
                 try:
-                    v = float(state)
+                    pts.append((t, float(state) * scale))
                 except (TypeError, ValueError):
-                    v = 0.0  # unavailable/unknown counts as zero load
-                pts.append((t, v * scale))
+                    pts.append((t, away))
+            if away and (not pts or min(pts)[0] > start):  # nothing is known from before its first reading
+                pts.append((start, away))
             grouped.setdefault(load.category, []).append(pts)
             if each is not None and pts:
                 each[load.entity_id] = StepSeries(pts)
