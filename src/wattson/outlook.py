@@ -31,7 +31,7 @@ def prices(h: HouseInsights) -> forecast.Prices | None:
     return forecast.Prices(
         house=(sum(d.pence for d in recent) - ev_p) / home / 100,
         car=(ev_p / ev if ev else h.rates.fallback.offpeak_p) / 100,
-        gas=(unit_price(gas) or 0.0) / 100,
+        gas=(h.fixed_gas_p or unit_price(gas) or 0.0) / 100,
         standing=(standing + (gas[-1].standing if gas else 0.0)) / 100,
     )
 

@@ -331,3 +331,51 @@ def test_one_source_failing_leaves_the_rest(tmp_path):
     assert h.insights([], now) == {}
     h.refresh(FakeOctopus(now - timedelta(days=60), now), now)
     assert "projected_bill" in h.insights([], now)
+
+
+# Gas on a fixed tariff
+
+
+def gas_rate(tariff="G-1R-OE-FIX-18M-26-12-16-G", state="0.090841"):
+    return [
+        {"entity_id": "sensor.octopus_energy_electricity_1_2_current_rate", "state": "0.3", "attributes": {}},
+        {
+            "entity_id": "sensor.octopus_energy_gas_1_2_current_rate",
+            "state": state,
+            "attributes": {"tariff": tariff} if tariff else {},
+        },
+    ]
+
+
+@pytest.mark.parametrize("tariff", ["G-1R-OE-FIX-18M-26-12-16-G", "Octopus 12M Fixed December 2026"])
+def test_a_fixed_tariff_gives_its_gas_price_in_pence(tariff):
+    assert house.fixed_gas_price(gas_rate(tariff), None) == pytest.approx(9.0841)
+
+
+@pytest.mark.parametrize("tariff", ["G-1R-VAR-22-11-01-G", "G-1R-SILVER-24-12-31-G"])
+def test_other_tariffs_have_no_fixed_gas_price(tariff):
+    assert house.fixed_gas_price(gas_rate(tariff), 9.0) is None
+
+
+@pytest.mark.parametrize(
+    "states", [[], gas_rate(None, "unavailable"), gas_rate(state="unknown"), gas_rate(state="nan"), gas_rate(state="0")]
+)
+def test_an_unreadable_gas_rate_keeps_the_last_fixed_price(states):
+    assert house.fixed_gas_price(states, 9.0) == 9.0
+
+
+def test_projected_bill_uses_a_fixed_gas_price_for_the_days_to_come():
+    gas, temps = winter(61)  # to 30 November, all billed at 8p
+    elec = [meter_day(d.day, 20.0, p=30.0) for d in gas]
+    ahead = {date(2026, 12, 1) + timedelta(days=i): 3.0 for i in range(31)}
+    args = (elec, gas, temps, ahead, Rates(Tariff(), UTC), date(2026, 12, 1), 1)
+    usual = house.bill_insights(*args)["projected_bill"][1]
+    fixed = house.bill_insights(*args, gas_price=10.0)["projected_bill"][1]
+    assert fixed["gas"]["still_to_come_gbp"] == pytest.approx(usual["gas"]["still_to_come_gbp"] * 10 / 8, abs=0.02)
+    assert fixed["previous_bill_gbp"] == usual["previous_bill_gbp"]
+
+
+def test_cost_per_degree_uses_a_fixed_gas_price():
+    gas, temps = winter()
+    _, attrs = house.gas_insights(gas, temps, 0.85, 10.0)["gas_per_degree"]
+    assert attrs["cost_per_degree_gbp"] == pytest.approx(1.0)

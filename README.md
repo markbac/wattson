@@ -17,7 +17,7 @@ For every 10-second reading:
 5. **Background** is the slow-moving level of what remains: fridge compressors, heating pumps, lights Home Assistant doesn't know about.
 6. **Unidentified** is the rest.
 
-Costs use your tariff's half-hourly unit rates. Wattson reads them from the Octopus Energy integration in Home Assistant, which has tomorrow's prices too, or from the Octopus API. Without either it learns them from what Octopus bills, so the rates in `config.yaml` are only where it starts. Savings and forecasts use today's prices. Two things correct past costs:
+Costs use your tariff's half-hourly unit rates. Wattson reads them from the Octopus Energy integration in Home Assistant, which has tomorrow's prices too, or from the Octopus API. Without either it learns them from what Octopus bills, so the rates in `config.yaml` are only where it starts. Savings and forecasts use today's prices. For gas, that is the current price if the tariff has "fix" in its name, and otherwise the average Octopus billed over the last 14 days. Two things correct past costs:
 
 - **Smart-charging slots.** On Intelligent Octopus Go the whole house gets the cheap rate while Octopus charges the car, whatever the time. Wattson reads these slots from the [Octopus Energy integration](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy) in Home Assistant. That list can be hours late, so with an Ohme charger Wattson also counts any half hour the car charges in smart mode, as it happens. Charging in max mode stays at the full rate.
 - **What Octopus billed.** The settled cost of each half hour arrives a day or two later, and today's and yesterday's costs are adjusted to match.

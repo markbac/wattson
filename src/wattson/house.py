@@ -8,6 +8,8 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from datetime import date, datetime, timedelta, tzinfo
+from fnmatch import fnmatch
+from math import isfinite
 from statistics import mean, median, pstdev
 
 from . import sun
@@ -27,6 +29,7 @@ from .weather import OpenMeteo
 
 log = logging.getLogger(__name__)
 HOUR = timedelta(hours=1)
+GAS_RATE = "sensor.octopus_energy_gas_*_current_rate"
 Insights = dict[str, tuple[float | str | None, dict]]
 
 GAS_G_PER_KWH = 183.0  # gCO2e from burning 1 kWh of natural gas (UK government factor)
@@ -67,6 +70,24 @@ def unit_price(days: list[MeterDay], n: int = 14) -> float | None:
     return sum(d.pence for d in priced) / sum(d.kwh for d in priced) if priced else None
 
 
+def fixed_gas_price(states: list[dict], last: float | None) -> float | None:
+    """Pence per kWh when the gas tariff has "fix" in its name, as Octopus's fixed tariffs do; None for any other.
+    ``last`` is kept while Home Assistant can't say."""
+    for s in states:
+        tariff = (s.get("attributes") or {}).get("tariff")
+        if not tariff or not fnmatch(s["entity_id"], GAS_RATE):
+            continue
+        if "fix" not in str(tariff).lower():
+            return None
+        try:
+            price = float(s["state"]) * 100
+        except ValueError:  # unavailable or unknown
+            continue
+        if isfinite(price) and price > 0:
+            return price
+    return last
+
+
 # Gas and the weather
 
 
@@ -100,12 +121,12 @@ def gas_level(model: dict, gas: list[MeterDay], temps: DayTemps, n: int = 28) ->
     return max(0.7, min(1.3, 1 + 0.5 * (sum(d.kwh for d in recent) / expected - 1)))
 
 
-def gas_insights(gas: list[MeterDay], temps: DayTemps, efficiency: float) -> Insights:
+def gas_insights(gas: list[MeterDay], temps: DayTemps, efficiency: float, gas_price: float | None = None) -> Insights:
     out: Insights = {}
     model = gas_model(gas, temps)
     if not model:
         return out
-    price = unit_price(gas)
+    price = gas_price or unit_price(gas)
     out["gas_per_degree"] = (
         round(model["slope"], 2),
         {
@@ -398,6 +419,7 @@ def bill_insights(
     rates: Rates,
     today: date,
     bill_day: int,
+    gas_price: float | None = None,
 ) -> Insights:
     """What this bill will come to, from what is settled and what the weather will do."""
     if len(elec) < 7:
@@ -413,7 +435,7 @@ def bill_insights(
     parts = {"electricity": _bill_part(e_so_far, e_to_come, e_standing * len(period))}
     total = e_so_far + e_to_come + e_standing * len(period)
 
-    price = unit_price(gas)
+    price = gas_price or unit_price(gas)
     g_days = {d.day: d for d in gas}
     model = gas_model(gas, temps)
     if len(gas) >= 7 and price:
@@ -525,6 +547,7 @@ class HouseInsights:
         self.s, self.meter, self.stats, self.rates = s, meter, stats, rates
         self.lat, self.lon, self.ha, self.timeline, self.devices = lat, lon, ha, timeline, devices
         self.forecast: dict[date, float] = {}  # mean temperature of the days ahead, from Home Assistant
+        self.fixed_gas_p: float | None = None  # pence per kWh, on a fixed gas tariff
         self.log = ApplianceLog(s.state_dir / "appliances.json")
         self.weather: OpenMeteo | None = None
         if s.house.weather_service and lat is not None and lon is not None:
@@ -580,6 +603,10 @@ class HouseInsights:
         except Exception as e:  # noqa: BLE001
             log.warning("Could not fetch Home Assistant statistics: %s", e)
         try:
+            self.refresh_gas_price()
+        except Exception as e:  # noqa: BLE001 - the price it has will do for now
+            log.warning("Could not read the gas price from Home Assistant: %s", type(e).__name__)
+        try:
             if h.forecast:
                 self.forecast = self.stats.forecast(h.forecast, self.rates.tz)
         except Exception as e:  # noqa: BLE001
@@ -604,6 +631,10 @@ class HouseInsights:
             self._refresh_devices(now)
         except Exception as e:  # noqa: BLE001
             log.warning("Could not look for devices that measure power: %s", type(e).__name__)
+
+    def refresh_gas_price(self) -> None:
+        if self.ha is not None:
+            self.fixed_gas_p = fixed_gas_price(self.ha.states(), self.fixed_gas_p)
 
     def _refresh_devices(self, now: datetime) -> None:
         if self.devices is None or self.ha is None:
@@ -646,7 +677,7 @@ class HouseInsights:
         today = now.astimezone(tz).date()
         is_dark = (lambda t: sun.is_dark(t, self.lat, self.lon)) if self.lat is not None else None
 
-        out = gas_insights(gas, temps, h.boiler_efficiency)
+        out = gas_insights(gas, temps, h.boiler_efficiency, self.fixed_gas_p)
         rooms = {name: self.stats.means.get(eid, {}) for name, eid in h.rooms.items()}
         out |= room_insights(rooms, outdoor, hourly(list(self.meter.rows["gas"].values())), now, is_dark)
         out |= base_load_insights(elec, unit_price(elec, 30))
@@ -658,6 +689,6 @@ class HouseInsights:
                 out[appliance_key(name)] = (seen.pop("cost_gbp"), seen)
             elif found := appliance_insight(self.stats.changes.get(a.energy, {}), prices, self.rates, now):
                 out[appliance_key(name)] = found
-        out |= bill_insights(elec, gas, temps, self._ahead(today), self.rates, today, h.bill_day)
+        out |= bill_insights(elec, gas, temps, self._ahead(today), self.rates, today, h.bill_day, self.fixed_gas_p)
         out |= carbon_insights(elec, gas, self.stats.means.get(h.carbon_intensity or "", {}), tz)
         return out
