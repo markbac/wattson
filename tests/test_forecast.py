@@ -379,6 +379,22 @@ def test_everything_together_is_plain_data(tmp_path):
         len(home) == len(days) and car[days[0]] == pytest.approx(14.0) and home[days[5]] == pytest.approx(19.2, abs=5)
     )
     ins = h.insights([], now)
+    usual = outlook.prices(h).gas
+    states = [
+        {
+            "entity_id": "sensor.octopus_energy_gas_1_2_current_rate",
+            "state": "0.25",
+            "attributes": {"tariff": "G-1R-OE-FIX-18M-26-12-16-G"},
+        }
+    ]
+    h.ha = HomeAssistant(
+        "http://ha", "t", httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json=states)))
+    )
+    h.refresh_gas_price()
+    assert usual != 0.25 and outlook.prices(h).gas == pytest.approx(0.25)
+    states[0]["attributes"]["tariff"] = "G-1R-VAR-22-11-01-G"
+    h.refresh_gas_price()
+    assert outlook.prices(h).gas == pytest.approx(usual)
     more, picture = outlook.build(h, now)
     assert {"forecast_tomorrow", "forecast_7_days"} <= set(more)
     assert len(picture["days"]) == 14 and picture["solar"]
