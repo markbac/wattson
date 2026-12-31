@@ -9,8 +9,9 @@ import pytest
 
 from wattson import appliances, forecast, outlook, views
 from wattson.config import Appliance, House, Settings, SwitchedLoad, Tariff
+from wattson.heating import HeatModel
 from wattson.homeassistant import HomeAssistant
-from wattson.house import gas_level, gas_model
+from wattson.house import GasForecast, bill_insights, gas_level, gas_model
 from wattson.ledger import Day, Ledger
 from wattson.meter import MeterDay
 from wattson.models import Allocation, Sample
@@ -18,7 +19,7 @@ from wattson.octopus import HalfHour
 from wattson.replay import relearn_lights
 from wattson.tariff import Rates
 from wattson.timeline import Timeline
-from wattson.weather import Hour, OpenMeteo
+from wattson.weather import Hour, OpenMeteo, daily_weather
 
 HOUR = timedelta(hours=1)
 FIRST = date(2025, 10, 1)
@@ -168,7 +169,11 @@ class FakeMeteo:
         temps = [10.0] * (n - 1) + [None]  # the last hour isn't known yet
         body = {"time": [t.strftime("%Y-%m-%dT%H:%M") for t in times], "temperature_2m": temps}
         return httpx.Response(
-            200, json={"hourly": body | {"wind_speed_10m": [3.0] * n, "shortwave_radiation": [0.0] * n}}
+            200,
+            json={
+                "hourly": body
+                | {"wind_speed_10m": [3.0] * n, "shortwave_radiation": [0.0] * n, "wind_direction_10m": [200] * n}
+            },
         )
 
 
@@ -403,3 +408,145 @@ def test_everything_together_is_plain_data(tmp_path):
     assert out["days"][0]["e"]["ev_est"] == pytest.approx(14.0) and "ev" not in out["days"][0]["e"]
     assert "forecast" in {f["tab"] for f in out["findings"]}
     assert all("None" not in f["text"] and "nan" not in f["text"] for f in out["findings"])
+
+
+# Heating, by wind speed
+
+
+def blown(seed=3, direction=False):
+    """A year of gas that really does follow the cold, the wind speed, the sunshine and the day before."""
+    days, temps, _, home = past()
+    rnd = random.Random(seed)
+    weather = {
+        d: Hour(season(d), rnd.uniform(1, 10), rnd.uniform(10, 150), rnd.choice([0.0, 90.0, 180.0, 270.0]))
+        for d in days
+    }
+    gas = []
+    for d in days:
+        cold, w = max(0.0, 13 - season(d)), weather[d]
+        before = max(0.0, 13 - season(d - timedelta(days=1))) if d > days[0] else cold
+        kwh = 20 + 9 * cold + 0.8 * cold * w.wind - 3 * w.sun * 0.024 * min(1, cold / 3) + 2 * (before - cold)
+        kwh += 25 * (direction and w.dir == 90 and cold > 1) + rnd.gauss(0, 3)
+        t = datetime.combine(d, time(), UTC)
+        gas.append(MeterDay(d, [HalfHour(t + i * HOUR / 2, max(0.0, kwh) / 48, kwh / 6) for i in range(48)], True))
+    return days, temps, gas, home, weather
+
+
+def test_heating_learns_from_the_wind_speed_itself():
+    _, temps, gas, _, weather = blown()
+    m = HeatModel.fit(gas[-365:], temps, weather, 13.0)
+    assert (m.cold, m.wind, m.sun, m.before) == pytest.approx((9, 0.8, -3, 2), abs=0.5)
+    # Twice the wind speed costs twice as much extra: there is no windy or calm.
+    d = next(d for d in weather if season(d) < 4)
+    extra = [m.parts(d, temps, weather | {d: Hour(3, v, 50)})["wind"] for v in (0, 4, 8)]
+    assert extra[0] == 0 and extra[2] == pytest.approx(2 * extra[1]) and extra[1] > 20
+
+
+def test_temperature_alone_is_used_when_the_wind_makes_no_difference():
+    days, temps, gas, _ = past()
+    rnd = random.Random(4)
+    weather = {d: Hour(season(d), rnd.uniform(1, 9), rnd.uniform(10, 150)) for d in days}
+    gas = [MeterDay(d.day, [HalfHour(r.at, r.kwh * rnd.uniform(0.9, 1.1)) for r in d.rows], True) for d in gas]
+    assert HeatModel.fit(gas, temps, weather, 13.0) is None
+    assert HeatModel.fit(gas[:40], temps, weather, 13.0) is None
+    g = GasForecast(gas, temps, weather)
+    assert g.expect(days[-1], temps, weather) == GasForecast(gas, temps).expect(days[-1], temps)
+    assert forecast.heating_costs(gas, temps, weather, 0.08) is None
+
+
+def test_each_coming_day_uses_its_own_wind_speed():
+    days, temps, gas, home, weather = blown()
+    today = days[-1] + timedelta(days=1)
+    coming = [today + timedelta(days=i) for i in range(15)]
+    ahead = {d: [3.0] * 24 for d in coming}
+    winds = {d: Hour(3.0, float(i % 10), 0.0, 270.0) for i, d in enumerate(coming)}
+
+    def run(ws):
+        return forecast.next_days(
+            today, ahead, lambda d: [], gas, home, [], temps, daylight, PRICES, weather | ws
+        )  # fmt: skip
+
+    out = run(winds)
+    assert out[7]["gas"] > out[2]["gas"] + 30  # 8 m/s against 3, at the same temperature
+    assert out[0]["mph"] == pytest.approx(2.2, abs=0.05) and out[0]["from"] == 270
+    for d in out:
+        x = d["heat"]
+        assert x["gbp"] == pytest.approx(x["cold"] + x["wind"] + x["sun"], abs=0.02)
+        assert 0 <= x["lo"] <= x["gbp"] <= x["hi"] and x["gbp"] < d["gas_gbp"]
+    # Days the weather service doesn't reach go by temperature.
+    short = run({d: w for d, w in winds.items() if d < coming[5]})
+    assert "heat" in short[3] and "heat" not in short[4] and short[4]["gas"] > 0
+
+
+def test_cost_by_wind_speed_rises_with_speed_and_cold():
+    _, temps, gas, _, weather = blown()
+    by = forecast.heating_costs(gas, temps, weather, 0.10)["by_speed"]
+    assert by["mph"] == list(range(24))  # up to the windiest day seen, 10 m/s
+    lines = {x["t"]: x["gbp"] for x in by["lines"]}
+    assert set(lines) == {0, 4, 8, 12}  # nothing colder than it has seen, or too warm to need heating
+    assert lines[0][0] == pytest.approx(13 * 9 * 0.10, rel=0.06)
+    assert lines[0][20] - lines[0][0] == pytest.approx(0.8 * 20 / 2.237 * 13 * 0.10, rel=0.1)
+    assert all(a < b for line in lines.values() for a, b in zip(line, line[1:], strict=False))
+    assert all(lines[0][v] > lines[8][v] for v in by["mph"])
+
+
+def test_direction_is_only_called_clear_when_it_is():
+    for real in (True, False):
+        _, temps, gas, _, weather = blown(direction=real)
+        ways = {x["from"]: x for x in forecast.heating_costs(gas, temps, weather, 0.10)["directions"]}
+        assert set(ways) == {"N", "E", "S", "W"}
+        assert ways["E"]["clear"] is real and (ways["E"]["extra_kwh"] > 10) is real
+
+
+def test_track_record_shows_what_the_wind_adds():
+    _, temps, gas, home, weather = blown()
+    out = forecast.track_record(gas, home, temps, daylight, weather)
+    assert out["gas"]["typical_daily_miss_kwh"] < 0.6 * out["gas_by_temperature"]["typical_daily_miss_kwh"]
+    assert "gas_by_temperature" not in forecast.track_record(gas, home, temps, daylight)
+
+
+def test_the_bill_follows_the_forecast_wind():
+    days, temps, gas, _, weather = blown()
+    today = date(2026, 11, 20)
+    settled = [d for d in gas if d.day < today]
+    known = {d: t for d, t in temps.items() if d < today}
+    ahead = {date(2026, 11, d): 3.0 for d in range(20, 31)}
+
+    def bill(wind):
+        ws = {d: w for d, w in weather.items() if d < today} | {d: Hour(3, wind, 0) for d in ahead}
+        got = bill_insights(settled, settled, known, ahead, Rates(Tariff(), UTC), today, 1, 10.0, ws)
+        return got["projected_bill"][1]["gas"]["still_to_come_gbp"]
+
+    assert bill(9.0) - bill(1.0) == pytest.approx(11 * 0.8 * 8 * 10 * 0.10, rel=0.15)
+
+
+def test_daily_direction_follows_the_stronger_winds_and_wraps_round_north():
+    t0 = datetime(2026, 1, 5, tzinfo=UTC)
+    hours = {t0 + i * HOUR: Hour(5, 6.0, 0, 350.0 if i % 2 else 10.0) for i in range(24)}
+    d = daily_weather(hours, UTC)[t0.date()]
+    assert min(d.dir, 360 - d.dir) < 1 and d.wind == 6
+    hours = {t0 + i * HOUR: Hour(5, 9.0 if i % 2 else 1.0, 0, 270.0 if i % 2 else 90.0) for i in range(24)}
+    assert daily_weather(hours, UTC)[t0.date()].dir == pytest.approx(270)
+    assert daily_weather({t: Hour(5, 6, 0) for t in hours}, UTC)[t0.date()].dir is None
+
+
+def test_wind_direction_is_added_to_weather_saved_without_it(tmp_path):
+    now = datetime(2026, 12, 1, 12, tzinfo=UTC)
+    path = tmp_path / "w.json"
+    fake = FakeMeteo(now)
+    client = httpx.Client(transport=httpx.MockTransport(fake))
+    OpenMeteo(51.2, -1.0, path, client).refresh(now, {})
+    raw = json.loads(path.read_text())
+    assert all(len(x) == 4 for x in raw["past"]) and set(raw["dirs"]) == {200}  # older versions read "past" alone
+    del raw["dirs"]
+    path.write_text(json.dumps(raw))
+    old = OpenMeteo(51.2, -1.0, path, client)
+    assert old.past and all(h.dir is None for h in old.past.values())
+    old.refresh(now + timedelta(hours=13), {})
+    assert sum(h.dir is None for h in old.past.values()) == 0
+    # After that only the newest days are asked for.
+    OpenMeteo(51.2, -1.0, path, client).refresh(now + timedelta(hours=26), {})
+    starts = [
+        q["start_date"] for _, q in fake.calls if "wind_direction_10m" in q.get("hourly", "") and "start_date" in q
+    ]
+    assert starts[0][:4] == starts[1][:4] == "2025" and starts[2] > "2026-11"

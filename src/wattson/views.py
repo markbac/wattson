@@ -623,10 +623,10 @@ def findings(ins: Insights, extra: dict) -> list[dict]:
         add(
             "gas",
             "watch" if w["percent"] >= 10 else "info",
-            f"A windy day takes about {w['percent']}% more gas",
-            f"That is {w['kwh']:.0f} kWh for a day averaging {w['windy_mph']} mph instead of the usual "
-            f"{w['usual_mph']} mph, at the same temperature. Wind gets heat out through gaps, so draught-proofing "
-            "doors, windows and the loft hatch is the cheap thing to try.",
+            f"Every extra 5 mph of wind takes about {w['per_5mph_percent']}% more gas",
+            f"That is {w['per_5mph_kwh']:.0f} kWh on an average heating day, at the same temperature. The usual is "
+            f"{w['usual_mph']} mph, and one day in ten averages over {w['windy_mph']} mph. Wind gets heat out through "
+            "gaps, so draught-proofing doors, windows and the loft hatch is the cheap thing to try.",
         )
     if w := effect.get("sun"):
         add(

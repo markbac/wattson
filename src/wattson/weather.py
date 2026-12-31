@@ -10,7 +10,8 @@ import json
 import logging
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from math import atan2, cos, degrees, radians, sin
 from pathlib import Path
 from statistics import mean
 
@@ -19,7 +20,7 @@ import httpx
 log = logging.getLogger(__name__)
 FORECAST = "https://api.open-meteo.com/v1/forecast"
 ARCHIVE = "https://archive-api.open-meteo.com/v1/archive"
-FIELDS = "temperature_2m,wind_speed_10m,shortwave_radiation"
+FIELDS = "temperature_2m,wind_speed_10m,shortwave_radiation,wind_direction_10m"
 FORECAST_EVERY = timedelta(hours=3)
 ARCHIVE_EVERY = timedelta(hours=12)
 HISTORY = timedelta(days=430)
@@ -32,14 +33,33 @@ class Hour:
     temp: float
     wind: float  # m/s at 10 m
     sun: float  # W/m2 on the flat
+    dir: float | None = None  # degrees the wind comes from
 
 
 def _hours(body: dict) -> dict[datetime, Hour]:
     h = body["hourly"]
     out = {}
-    for t, *v in zip(h["time"], h["temperature_2m"], h["wind_speed_10m"], h["shortwave_radiation"], strict=True):
+    dirs = h.get("wind_direction_10m") or [None] * len(h["time"])
+    rows = zip(h["time"], dirs, h["temperature_2m"], h["wind_speed_10m"], h["shortwave_radiation"], strict=True)
+    for t, way, *v in rows:
         if None not in v:
-            out[datetime.fromisoformat(t).replace(tzinfo=UTC)] = Hour(*map(float, v))
+            out[datetime.fromisoformat(t).replace(tzinfo=UTC)] = Hour(*map(float, v), way)
+    return out
+
+
+def daily_weather(hours: dict[datetime, Hour], tz: tzinfo) -> dict[date, Hour]:
+    """Averages for each local day with a nearly full set of hours. Stronger winds count for more in the direction."""
+    by_day: dict[date, list[Hour]] = defaultdict(list)
+    for t, h in hours.items():
+        by_day[t.astimezone(tz).date()].append(h)
+    out = {}
+    for d, v in by_day.items():
+        if len(v) < 20:
+            continue
+        known = [(h.wind, radians(h.dir)) for h in v if h.dir is not None]
+        east, north = sum(w * sin(a) for w, a in known), sum(w * cos(a) for w, a in known)
+        way = degrees(atan2(east, north)) % 360 if east or north else None
+        out[d] = Hour(mean(h.temp for h in v), mean(h.wind for h in v), mean(h.sun for h in v), way)
     return out
 
 
@@ -56,7 +76,11 @@ class OpenMeteo:
         if path.exists():
             raw = json.loads(path.read_text(encoding="utf-8"))
             if raw.get("where") == self._where:  # moved house: start again
-                self.past = {datetime.fromtimestamp(t, UTC): Hour(*v) for t, *v in raw["past"]}
+                dirs = raw.get("dirs") or [None] * len(raw["past"])
+                self.past = {
+                    datetime.fromtimestamp(t, UTC): Hour(*v, way)
+                    for (t, *v), way in zip(raw["past"], dirs, strict=True)
+                }
                 self.normals = raw["normals"]
 
     def _get(self, url: str, **params) -> dict:
@@ -75,7 +99,12 @@ class OpenMeteo:
             self._forecast_at = now
         if now - self._archive_at >= ARCHIVE_EVERY:
             settled = [t for t in self.past if t < now - timedelta(days=8)]
-            whole = settled and min(settled) < now - HISTORY + timedelta(days=2)
+            # Hours saved before wind direction was kept are fetched again, once.
+            whole = (
+                settled
+                and min(settled) < now - HISTORY + timedelta(days=2)
+                and any(self.past[t].dir is not None for t in settled)
+            )
             start = max(settled) if whole else now - HISTORY
             end = now - timedelta(days=1)
             self.past |= _hours(self._get(ARCHIVE, hourly=FIELDS, start_date=_d(start), end_date=_d(end)))
@@ -105,6 +134,7 @@ class OpenMeteo:
         data = {
             "where": self._where,
             "past": [[int(t.timestamp()), h.temp, h.wind, h.sun] for t, h in sorted(self.past.items())],
+            "dirs": [h.dir for _, h in sorted(self.past.items())],  # apart, so older versions can still read the rest
             "normals": self.normals,
         }
         tmp = self.path.with_suffix(".tmp")
