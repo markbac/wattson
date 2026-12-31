@@ -330,8 +330,8 @@ def test_first_poll_fills_the_day_from_memory(tmp_path):
     rec = json.loads(tl.read(NOW.date().isoformat()))
     assert sum(1 for n in rec["n"] if n) > 130  # eleven hours and more, not just the last few minutes
     names = [c.args[0] for c in site.put.call_args_list]
-    assert names == ["live", "days"]
-    json.dumps(site.put.call_args_list[0].args[1])
+    assert names == ["status", "live", "days"]
+    json.dumps(site.put.call_args_list[1].args[1])
 
 
 def test_unexplained_use_is_averaged_by_hour_weekdays_and_weekends_apart(tmp_path):

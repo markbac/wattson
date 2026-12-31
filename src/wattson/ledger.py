@@ -57,6 +57,7 @@ class Day:
 @dataclass
 class State:
     last_ts: str | None = None
+    last_reading: str | None = None  # the newest from the meter, counted or not
     floor_w: float | None = None
     today: Day | None = None
     yesterday: Day | None = None
@@ -110,6 +111,7 @@ class Ledger:
             raw = json.loads(path.read_text(encoding="utf-8"))
             self.state = State(
                 last_ts=raw.get("last_ts"),
+                last_reading=raw.get("last_reading"),
                 floor_w=raw.get("floor_w"),
                 today=Day(**raw["today"]) if raw.get("today") else None,
                 yesterday=Day(**raw["yesterday"]) if raw.get("yesterday") else None,

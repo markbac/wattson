@@ -2,7 +2,7 @@ import { bars, card, columns, dayStack, h, heatmap, hideTip, lines, scatter, seg
 
 // State
 
-const data = { live: null, history: null, days: [], devices: null };
+const data = { live: null, history: null, days: [], devices: null, status: null };
 const ui = { tab: "overview", range: 30, day: null, unit: "kwh", step: "days", where: "days" };
 const tryOut = { solar: 4, sell: 15, move: 10, degrees: 1, battery: 10, flat: 25, milesPerKwh: 3.5, petrol: 140, mpg: 45 };
 
@@ -19,6 +19,7 @@ const CATS = {
   laundry: ["Laundry", "var(--c8)", "Taken from the washing machine's own sensor."],
   heating: ["Heaters", "var(--c1)", "A heater holding a room's temperature, such as an oil radiator: about 1.1 kW, on for under a minute every few minutes."],
   unidentified: ["Unidentified", "var(--other)", "Used, but matching none of the patterns."],
+  not_broken_down: ["Not broken down", "var(--other)", "Used while there were no live readings. Only the half-hourly total is known, less anything that measures itself."],
 };
 const ORDER = Object.keys(CATS);
 const ownCats = () => Object.keys(data.devices?.labels ?? {}).filter((c) => !CATS[c]);
@@ -26,7 +27,7 @@ const catName = (c) => data.devices?.labels?.[c] ?? CATS[c]?.[0] ?? c.replaceAll
 /** The eight plain colours belong to the built-in categories. Yours get the same colours with stripes. */
 const catColor = (c) => CATS[c]?.[1] ?? (ownCats().includes(c) ? `hatch-${(ownCats().indexOf(c) % 8) + 1}` : "var(--other)");
 const catHint = (c) => CATS[c]?.[2] ?? `Measured by ${(data.devices?.devices ?? []).filter((d) => d.category === c).map(deviceName).join(", ") || "its own sensor"}.`;
-const place = (c) => (c === "unidentified" ? 999 : ORDER.includes(c) ? ORDER.indexOf(c) : 100 + ownCats().indexOf(c));
+const place = (c) => (c === "not_broken_down" ? 1000 : c === "unidentified" ? 999 : ORDER.includes(c) ? ORDER.indexOf(c) : 100 + ownCats().indexOf(c));
 const byOrder = (a, b) => place(a) - place(b);
 const deviceName = (d) => d.called || d.label;
 /** A device's name with its strip, if it is one socket of one: "Tapo power strip: socket 1". */
@@ -170,7 +171,8 @@ function categoryTrend() {
     // A category with nothing in a recorded day used nothing, but only once it exists.
     for (const r of rows) {
       for (const c of Object.keys(r.kwh)) out[c] ??= new Map();
-      for (const c of Object.keys(out)) out[c].set(r.d, [r.kwh[c] ?? 0, r.gbp[c] ?? 0]);
+      // On a filled-in day only what was measured all through it is known; the rest is a gap, not zero.
+      for (const c of r.filled ? r.whole : Object.keys(out)) out[c]?.set(r.d, [r.kwh[c] ?? 0, r.gbp[c] ?? 0]);
     }
     return out;
   };
@@ -181,7 +183,7 @@ function categoryTrend() {
     title: "Each category over time",
     items: cats.map((c) => ({ name: catName(c), color: catColor(c), off: c === "ev" && cats.length > 1, days: days[c] ?? new Map(), hours: hrs[c] ?? new Map() })),
     empty: "This needs two full days recorded by Wattson.",
-    how: ["From Wattson's own record, split into categories as it happened. A gap means part of that time wasn't recorded.", "The buttons at the top choose how many days to show. Beyond about 100 days, each point is the average day of one week.", "A category starts when it was created, so moving a device into one makes Background or Always-on drop on that day."],
+    how: ["From Wattson's own record, split into categories as it happened. A gap means part of that time wasn't recorded.", ...(T.days.some((r) => r.filled) ? [FILLED] : []), "The buttons at the top choose how many days to show. Beyond about 100 days, each point is the average day of one week.", "A category starts when it was created, so moving a device into one makes Background or Always-on drop on that day."],
   });
 }
 
@@ -225,12 +227,26 @@ function rangeRow() {
 }
 
 const COST_NOTE = "Costs are what Octopus worked out for each half hour, so they match your bill.";
+const FILLED = "Days the live readings missed are filled in from Octopus's half-hourly figures. Only what measures itself can be told apart there, plus loads on a timer; the rest is \"Not broken down\".";
 const SETTLED = "These are settled meter readings, so they stop a day or two ago.";
 
 // Tabs
 
+/** When the meter was last heard from, if that is too long ago for the live figures to mean anything. */
+function silentSince() {
+  const s = data.status;
+  return s?.last_reading && Date.now() - Date.parse(s.last_reading) > s.max_lag_minutes * 60_000 ? s.last_reading : null;
+}
+const moment = (iso) => clock(iso, { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+
+function silentNote() {
+  const last = silentSince();
+  return last && h("p", { class: "card stale", role: "status" }, h("strong", {}, `No live readings since ${moment(last)}. `),
+    "Check that the Octopus Home Mini is on and connected to the Wi-Fi. Until it is back, days are filled in from Octopus's half-hourly figures, which arrive a day or two late.");
+}
+
 function overview() {
-  const { live, history: H } = data;
+  const H = data.history, live = silentSince() ? null : data.live;
   const bill = H.insights.projected_bill;
   const power = live && Object.entries(live.power).filter(([, w]) => w > 0).sort(([a], [b]) => byOrder(a, b));
   const now = live?.insights.price_now, cheap = live?.insights.cheap_now, week = H.insights.forecast_7_days;
@@ -314,6 +330,31 @@ function dayTab() {
   ];
 }
 
+/** The day's five-minute steps with each filled-in half hour drawn level across the steps that had no readings. */
+function withFilled(detail, filled) {
+  const n = detail?.n.length ?? 288, per = n / 48;
+  const out = { n: [...(detail?.n ?? Array(n).fill(0))], w: {}, price: detail?.price, events: detail?.events ?? [], live: Boolean(detail) };
+  for (const [c, v] of Object.entries(detail?.w ?? {})) out.w[c] = [...v];
+  out.flat = Array(n).fill(false);
+  for (const [slot, parts] of Object.entries(filled.slots)) {
+    const at = Array.from({ length: per }, (_, k) => slot * per + k).filter((i) => !detail?.n[i]);
+    for (const [c, k] of Object.entries(parts)) {
+      out.w[c] ??= Array(n).fill(0);
+      for (const i of at) out.w[c][i] = (k * 1000 * 2 * per) / at.length;
+    }
+    for (const i of at) { out.n[i] = 1; out.flat[i] = true; }
+  }
+  return out;
+}
+
+function filledSays(detail) {
+  const n = detail.n.length, flat = detail.flat.filter(Boolean).length;
+  if (flat === n) return "There were no live readings on this day, so it shows the average of each half hour from the meter.";
+  const first = detail.flat.indexOf(true), last = detail.flat.lastIndexOf(true) + 1;
+  const when = last - first === flat ? `from ${hhLabel(first, n)}${last === n ? "" : ` to ${hhLabel(last, n)}`}` : `for ${num((flat * 24) / n, 1)} hours in all`;
+  return `There were no live readings ${when}, so that part shows the average of each half hour from the meter.`;
+}
+
 async function fillDay(body, day, live) {
   const H = data.history, rec = H.days.find((d) => d.d === day);
   let detail = null;
@@ -326,7 +367,9 @@ async function fillDay(body, day, live) {
   const cut = (H.tariff.full_p + H.tariff.cheap_p) / 2;
   const price = Array.from({ length: 48 }, (_, i) => rec?.e?.p?.[i] ?? detail?.price?.[i] ?? null);
   const out = [];
-  const isToday = live?.day === day;
+  const filled = H.filled?.[day];
+  if (filled) detail = withFilled(detail, filled);
+  const isToday = live?.day === day && !filled;
 
   const facts = [];
   if (rec?.e) facts.push(tile("Electricity", kwh(rec.e.kwh), rec.e.gbp != null ? `${gbp(rec.e.gbp + rec.e.standing)} with the standing charge` : "No cost from Octopus for this day"));
@@ -342,18 +385,18 @@ async function fillDay(body, day, live) {
     const cats = Object.keys(detail.w).filter((c) => detail.w[c].some((v) => v > 0)).sort(byOrder);
     const series = cats.map((c) => ({ name: catName(c), color: catColor(c), values: detail.w[c].map((v, i) => (detail.n[i] ? v : null)) }));
     // Today's running totals are complete even if the record began part-way through the day.
-    const energy = (isToday ? Object.keys(live.kwh).map((c) => ({ c, kwh: live.kwh[c] })) : cats.map((c) => ({ c, kwh: sum(detail.w[c]) * (24 / n) / 1000 }))).filter((x) => x.kwh >= 0.005).sort((a, b) => b.kwh - a.kwh);
-    const cost = (c) => (isToday ? live.gbp[c] ?? 0 : sum(detail.w[c].map((w, i) => (w * (24 / n) / 1000) * (price[Math.floor((i * 48) / n)] ?? 0) / 100)));
+    const energy = (filled ? Object.keys(filled.kwh).map((c) => ({ c, kwh: filled.kwh[c] })) : isToday ? Object.keys(live.kwh).map((c) => ({ c, kwh: live.kwh[c] })) : cats.map((c) => ({ c, kwh: sum(detail.w[c]) * (24 / n) / 1000 }))).filter((x) => x.kwh >= 0.005).sort((a, b) => b.kwh - a.kwh);
+    const cost = (c) => (filled ? filled.gbp[c] ?? 0 : isToday ? live.gbp[c] ?? 0 : sum(detail.w[c].map((w, i) => (w * (24 / n) / 1000) * (price[Math.floor((i * 48) / n)] ?? 0) / 100)));
     const covered = detail.n.filter((x) => x).length / n;
     out.push(grid(
       card({
         wide: true,
         title: `Power through ${longDay(day)}`,
-        says: covered < 0.95 ? (isToday ? "So far. The latest few minutes are still being worked out." : "Part of this day wasn't recorded.") : null,
+        says: filled ? filledSays(detail) : covered < 0.95 ? (isToday && silentSince() ? `The live readings stopped at ${clock(silentSince())}.` : isToday ? "So far. The latest few minutes are still being worked out." : "Part of this day wasn't recorded.") : null,
         keys: series,
         draw: dayStack({ labels: detail.n.map((_, i) => hhLabel(i, n)), series, price: detail.n.map((_, i) => price[Math.floor((i * 48) / n)]), full: cut, yFmt: watts, xTicks: hourTicks(n), short: hours(n) }),
         numbers: () => ({ head: ["Time", ...series.map((x) => x.name)], rows: detail.n.map((_, i) => i).filter((i) => i % 6 === 0).map((i) => [hhLabel(i, n), ...series.map((x) => (x.values[i] == null ? null : watts(x.values[i])))]) }),
-        how: ["Height is power: how fast you were using electricity at that moment. The area is energy, which is what you pay for. A tall thin spike such as a kettle costs little; a low band that never stops costs a lot.", strip],
+        how: ["Height is power: how fast you were using electricity at that moment. The area is energy, which is what you pay for. A tall thin spike such as a kettle costs little; a low band that never stops costs a lot.", ...(filled ? [FILLED] : []), strip],
       }),
       card({
         title: "Where the electricity went",
@@ -362,7 +405,7 @@ async function fillDay(body, day, live) {
         numbers: () => ({ head: ["Category", "Used", "Cost"], rows: energy.map((x) => [catName(x.c), kwh(x.kwh), gbp(cost(x.c))]) }),
         how: ["Energy per category for the day. Categories are recognised from the pattern of use, so expect some mistakes between appliances of similar power.", "The car here comes from live readings, and the figure at the top is what Octopus billed. They can differ, most of all on days rebuilt from saved readings without the charger's own data. Trust the one at the top."],
       }),
-      eventsCard(detail.events),
+      detail.live || !filled ? eventsCard(detail.events) : null,
     ));
   } else if (rec?.e) {
     const series = [{ name: "House", color: C.house, values: rec.e.hh }];
@@ -499,7 +542,7 @@ function typicalDay(recent, week) {
 
 // Always-on, Background and Unidentified are all the meter less what Wattson can name. In a ranking they are one
 // bar, so what is known reads first; the parts are in its hint and in the numbers.
-const UNSEP = ["always_on", "background", "unidentified"];
+const UNSEP = ["always_on", "background", "unidentified", "not_broken_down"];
 const NOT_SEPARATED = "Not separated yet";
 function grouped(items, fmt) {
   const known = items.filter((x) => !UNSEP.includes(x.c));
@@ -1406,7 +1449,7 @@ function guide() {
   const src = table({
     head: ["What", "Where it comes from", "Covers", "Good to know"],
     rows: [
-      ["Live electricity", "Octopus Home Mini, every 10 seconds", data.live ? `to ${clock(data.live.as_of)} today` : "not yet", "Arrives a few minutes late"],
+      ["Live electricity", "Octopus Home Mini, every 10 seconds", silentSince() ? `nothing since ${moment(silentSince())}` : data.live ? `to ${clock(data.live.as_of)} today` : "not yet", "Arrives a few minutes late"],
       ["Settled electricity", "Octopus, every half hour", `${when(S.electricity_from)} to ${when(S.electricity_to)}`, S.electricity_costs_from ? `Costs and the car's share from ${longDay(S.electricity_costs_from)}` : "No costs yet"],
       ["Gas", "Octopus, every half hour", `${when(S.gas_from)} to ${when(S.gas_to)}`, "Up to two days behind"],
       ["Temperature outside", "Your weather station", `since ${when(S.outdoor_from)}`, "Gas can only be compared with the weather from then"],
@@ -1516,7 +1559,8 @@ const TITLE = "Where all the electricity goes";
 
 function whereDays(how) {
   const T = data.history.category_trend ?? { days: [] };
-  const L = data.live;
+  // A day the readings stopped on stays the newest live one until they return, and is filled in like any other.
+  const L = T.days.some((r) => r.filled && r.d === data.live?.day) ? null : data.live;
   const rows = [...T.days.filter((r) => r.d !== L?.day).slice(-(ui.range || 400)), ...(L ? [{ d: L.day, kwh: L.kwh, today: true }] : [])];
   if (rows.length < 2) return card({ wide: true, title: TITLE, empty: "This needs two days recorded by Wattson." });
   const cats = new Set(rows.flatMap((r) => Object.keys(r.kwh)));
@@ -1528,14 +1572,15 @@ function whereDays(how) {
     says: `Over these ${rows.length} days, the house's use, car left out, was ${sureSays(series)}.`,
     draw: columns({ labels, series, yFmt: kwhAxis, fmt: kwh, xTicks: ticks(rows.map((r) => shortDay(r.d))), total: true }),
     numbers: () => ({ head: ["Day", ...series.map((x) => x.name)], rows: rows.map((r, i) => [labels[i], ...series.map((x) => kwh(x.values[i]))]) }),
-    how,
+    how: rows.some((r) => r.filled) ? [...how, FILLED] : how,
   });
 }
 
 // Today's detail comes from its own file, fetched once per new reading.
 const today = { key: null, detail: null };
 function whereToday(how) {
-  const L = data.live, key = `${L?.day}|${L?.as_of}`;
+  const L = silentSince() ? null : data.live, key = `${L?.day}|${L?.as_of}`;
+  if (!L) return card({ wide: true, title: TITLE, empty: "There are no live readings at the moment." });
   if (today.key !== key) {
     today.key = key;
     fetch(`api/day/${L.day}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((d) => { today.detail = d; if (ui.tab === "electricity" && ui.where === "today") render(); });
@@ -1720,7 +1765,7 @@ function render() {
   if (!data.history) return;
   const top = scrollY;
   view.setAttribute("aria-labelledby", `tab-${ui.tab}`);
-  view.replaceChildren(...TABS[ui.tab].show().flat().filter(Boolean));
+  view.replaceChildren(...[silentNote(), ...TABS[ui.tab].show()].flat().filter(Boolean));
   scrollTo(0, top);
 }
 
@@ -1748,13 +1793,14 @@ const busy = () => document.activeElement?.matches("input, select, svg") || view
 
 async function refresh() {
   try {
-    const [live, history, days, devices] = await Promise.all(["live", "history", "days", "devices"].map(get));
+    const [live, history, days, devices, status] = await Promise.all(["live", "history", "days", "devices", "status"].map(get));
     const changed = live?.generated !== data.live?.generated || history?.generated !== data.history?.generated;
-    const first = !data.history;
-    Object.assign(data, { live, history, days: days?.days ?? [], devices });
-    fresh.textContent = live ? `Updated ${clock(live.generated)}${history?.filling ? ". Still fetching older readings" : ""}` : "Waiting for the first readings…";
+    const first = !data.history, was = silentSince();
+    Object.assign(data, { live, history, days: days?.days ?? [], devices, status });
+    const silent = silentSince();
+    fresh.textContent = silent ? `No live readings since ${moment(silent)}` : live ? `Updated ${clock(live.generated)}${history?.filling ? ". Still fetching older readings" : ""}` : "Waiting for the first readings…";
     if (!history) view.replaceChildren(intro("Wattson is starting up. This page fills in within a few minutes."));
-    else if (first || (changed && !busy() && ["overview", "day"].includes(ui.tab))) render();
+    else if (first || (!busy() && Boolean(was) !== Boolean(silent)) || (changed && !busy() && ["overview", "day"].includes(ui.tab))) render();
   } catch {
     fresh.textContent = "Can't reach Wattson. Trying again…";
   }
