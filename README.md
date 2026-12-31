@@ -109,9 +109,9 @@ Add the `energy_today` sensors to Home Assistant's Energy dashboard as individua
 
 `binary_sensor.wattson_cheap_now` is on whenever the house pays the cheap rate, smart-charging slots included. Use it to start a dishwasher or washing machine.
 
-Gas follows the weather as your own past use does. House electricity follows the cold, the length of the evenings and weekends. The car is its recent average. Wattson tests itself by predicting each past month from only what came before, and the dashboard shows how far out it was.
+Gas follows the weather as your own past use does: the temperature and, with the weather service, each day's wind speed, the sunshine and how cold the day before was. Each of those is used only if it clearly matters to your house. House electricity follows the cold, the length of the evenings and weekends. The car is its recent average. Wattson tests itself by predicting each past month from only what came before, and the dashboard shows how far out it was.
 
-Without a weather service, forecasts reach as far as Home Assistant's, about a week. With `house.weather_service: open-meteo` they cover two weeks, and a year ahead in the weather of the last 15 years. It also finds what wind and sunshine do to your heating, allows for the weather when comparing with last winter, and works out what solar panels would save. [Open-Meteo](https://open-meteo.com) is free for personal use and needs no key, but it has to be told roughly where you live: the position is rounded to a tenth of a degree, about 10 km. It is off unless you turn it on.
+Without a weather service, forecasts reach as far as Home Assistant's, about a week. With `house.weather_service: open-meteo` they cover two weeks, and a year ahead in the weather of the last 15 years. The Forecast tab then shows what heating should cost each day and how much of that is the wind, the cost at any wind speed and temperature, and whether wind from one direction takes more. It also finds what wind and sunshine do to your heating, allows for the weather when comparing with last winter, and works out what solar panels would save. [Open-Meteo](https://open-meteo.com) is free for personal use and needs no key, but it has to be told roughly where you live: the position is rounded to a tenth of a degree, about 10 km. It is off unless you turn it on.
 
 ### Dashboard
 
@@ -134,7 +134,7 @@ Open `http://<your server>:8094`. With `network_mode: host` (the default in `com
 | Gas and heating | Gas against the weather, when the boiler runs, and how each room holds its heat |
 | Car | What charging costs and when, for each car if you have more than one, and the cost per mile against petrol |
 | Bill | How this bill is adding up, and each month for a year or more |
-| Forecast | The next two weeks and twelve months, and how good past forecasts would have been |
+| Forecast | The next two weeks and twelve months, what heating costs at each wind speed, and how good past forecasts would have been |
 | Savings | Try out moving use overnight, a lower thermostat, a home battery, solar panels or a flat tariff on your own use |
 | Carbon | CO₂ by fuel, and the cleanest hours |
 | Guide | Where the data comes from, what the words mean, and what to be careful with |

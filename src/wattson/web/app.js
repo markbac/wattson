@@ -836,6 +836,67 @@ function byMonth(days) {
   return Object.values(out).sort((a, b) => a.m.localeCompare(b.m));
 }
 
+const COMPASS = { N: "north", NE: "north-east", E: "east", SE: "south-east", S: "south", SW: "south-west", W: "west", NW: "north-west" };
+const compass = (deg) => Object.values(COMPASS)[Math.round(deg / 45) % 8];
+const windOf = (d) => (d.mph == null ? null : `${num(d.mph)} mph${d.from == null ? "" : ` from the ${compass(d.from)}`}`);
+const mphAxis = (v) => `${num(v)} mph`;
+
+/** What heating should cost: day by day, and at any wind speed. Needs the weather service. */
+function heatingCards(H, days) {
+  const heat = H.outlook.heating, list = days.filter((d) => d.heat);
+  if (!heat || !list.length) return H.outlook.weather_service ? [] : [card({ wide: true, title: "Heating cost and the wind", empty: "This needs the weather service turned on: house.weather_service in config.yaml." })];
+  const out = [], labels = list.map((d) => longDay(d.d)), short = list.map((d) => shortDay(d.d));
+  // What sunshine saves comes off the cold first, so the columns add up to the cost.
+  const series = [
+    { name: "Cold, less sunshine", color: C.gas, values: list.map((d) => Math.max(0, d.heat.cold + d.heat.sun)) },
+    { name: "Wind", color: C.house, values: list.map((d) => d.heat.wind + Math.min(0, d.heat.cold + d.heat.sun)) },
+  ];
+  const all = sum(list.map((d) => d.heat.gbp)), wind = sum(list.map((d) => d.heat.wind));
+  const learned = { wind: "wind speed", sun: "sunshine", before: "how cold the day before was" };
+  out.push(card({
+    wide: true,
+    title: `Heating cost for the next ${list.length} days`,
+    says: `About ${gbp(all, 0)} in all${wind > 0 ? `, of which the wind is about ${gbp(wind, 0)}` : ""}.`,
+    keys: series,
+    draw: columns({ labels: list.map((d, i) => `${labels[i]}, ${temp(d.temp)}, ${windOf(d)}`), short, series, range: { lo: list.map((d) => d.heat.lo), hi: list.map((d) => d.heat.hi) }, yFmt: gbpAxis, fmt: gbp, xTicks: ticks(short, 14), total: true }),
+    numbers: () => ({ head: ["Day", "Outside", "Wind speed", "For the cold", "For the wind", "Saved by sunshine", "Heating", "Likely range"], rows: list.map((d, i) => [labels[i], temp(d.temp), windOf(d), gbp(d.heat.cold), gbp(d.heat.wind), gbp(-d.heat.sun), gbp(d.heat.gbp), `${gbp(d.heat.lo)} to ${gbp(d.heat.hi)}`]) }),
+    how: [`Gas for heating only: hot water, cooking and the standing charge are left out. Learned from ${heat.days} days of your own gas use against the temperature and ${heat.uses.map((u) => learned[u]).join(", ").replace(/, ([^,]*)$/, " and $1")}.`, "Each day uses its own forecast wind speed, averaged over the day. The wind's share is the extra gas compared with still air at the same temperature. The thin bar is the range eight days in ten should fall in."],
+  }));
+  const speeds = [{ name: "Wind speed", color: C.house, values: list.map((d) => d.mph) }];
+  const blowy = list.reduce((m, d) => (d.mph > m.mph ? d : m));
+  out.push(card({
+    wide: true,
+    title: "Wind speed",
+    says: `The windiest looks like ${longDay(blowy.d)}, averaging ${windOf(blowy)}.`,
+    draw: lines({ labels: list.map((d, i) => `${labels[i]}${d.from == null ? "" : `, from the ${compass(d.from)}`}`), short, series: speeds, yFmt: mphAxis, xTicks: ticks(short, 14), zero: true }),
+    numbers: () => ({ head: ["Day", "Average wind speed", "From"], rows: list.map((d, i) => [labels[i], mphAxis(d.mph), d.from == null ? null : compass(d.from)]) }),
+    how: "The average over the whole day, 10 metres up, from Open-Meteo. Gusts are higher, and a sheltered garden reads lower. Wind forecasts are a rough guide after five or six days.",
+  }));
+  const by = heat.by_speed;
+  if (by?.lines.length) {
+    const colors = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)", "var(--c7)"];
+    const temps = by.lines.map((l, i) => ({ name: temp(l.t), color: colors[i % colors.length], values: l.gbp }));
+    const at = by.mph.map((v) => `${v} mph`), eg = by.lines.find((l) => l.t === 0) ?? by.lines[0], top = by.mph.at(-1);
+    out.push(card({
+      wide: true,
+      title: "Heating cost by wind speed",
+      says: `A day at ${temp(eg.t)} costs about ${gbp(eg.gbp[0])} to heat in still air and ${gbp(eg.gbp[top])} at ${top} mph.`,
+      keys: temps.map((x) => ({ ...x, line: true })),
+      draw: lines({ labels: at, short: at, series: temps, yFmt: gbpAxis, fmt: gbp, xTicks: ticks(at, 10), zero: true }),
+      numbers: () => ({ head: ["Wind speed", ...temps.map((x) => x.name)], rows: by.mph.filter((v) => v % 5 === 0 || v === top).map((v) => [`${v} mph`, ...by.lines.map((l) => gbp(l.gbp[v]))]) }),
+      how: ["Find the day's average wind speed along the bottom and read off the line nearest its average temperature. It is for a dull day that follows one much like it: sunshine makes it cheaper.", "The colder it is, the more each mile an hour costs. The lines stop at the windiest day Wattson has learned from."],
+    }));
+  }
+  const ways = heat.directions, clear = ways.filter((x) => x.clear && x.extra_kwh > 0).sort((a, b) => b.extra_kwh - a.extra_kwh);
+  if (ways.length) out.push(h("section", { class: "card wide" }, h("h3", {}, "Does the wind's direction matter?"),
+    h("p", { class: "says" }, clear.length ? `Wind from the ${COMPASS[clear[0].from]} takes the most: about ${num(clear[0].extra_kwh)} kWh a day more than its speed explains.` : "No direction clearly takes more gas than the others yet."),
+    table({ head: ["Wind from the", "Days", "Average speed", "Gas beyond what was expected", "Sure?"], rows: ways.map((x) => [COMPASS[x.from], x.days, `${x.mph} mph`, `${x.extra_kwh > 0 ? "+" : x.extra_kwh < 0 ? "−" : ""}${num(Math.abs(x.extra_kwh), 1)} kWh a day`, x.clear ? "Yes" : "Not yet"]) }),
+    h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
+      h("p", {}, "Expected already allows for the temperature, wind speed and sunshine. A plus means days with wind from there took more gas than that, which can point to draughts on that side of the house."),
+      h("p", {}, "\"Not yet\" means the difference could easily be chance. Direction isn't used in the forecast.")))));
+  return out;
+}
+
 function forecastTab() {
   const H = data.history, o = H.outlook ?? {}, days = o.days ?? [], year = o.year;
   if (!days.length) return [intro("What the house should use next."), h("p", { class: "empty" }, "This needs four weeks of settled electricity costs, and a weather forecast.")];
@@ -862,8 +923,9 @@ function forecastTab() {
         keys: parts(days),
         draw: columns({ labels, short, series: parts(days), range: { lo: days.map((d) => d.lo), hi: days.map((d) => d.hi) }, yFmt: gbpAxis, fmt: gbp, xTicks: ticks(short, 14), total: true }),
         numbers: () => ({ head: ["Day", "Outside", "House", "Gas", "Car", "Cost", "Likely range"], rows: days.map((d, i) => [labels[i], temp(d.temp), kwh(d.house), kwh(d.gas), kwh(d.car), gbp(d.gbp), `${gbp(d.lo)} to ${gbp(d.hi)}`]) }),
-        how: ["The thin bar on each column is the range eight days in ten should fall in. It covers days being different from each other, and the weather forecast being wrong further ahead.", "Gas follows the temperature, as your own past use does. House electricity follows the cold, the length of the evenings and whether it is a weekend. The car is its average over the last eight weeks, so it will be wrong on any one day and about right over a month."],
+        how: ["The thin bar on each column is the range eight days in ten should fall in. It covers days being different from each other, and the weather forecast being wrong further ahead.", `Gas follows ${o.heating ? "the temperature and the wind speed" : "the temperature"}, as your own past use does. House electricity follows the cold, the length of the evenings and whether it is a weekend. The car is its average over the last eight weeks, so it will be wrong on any one day and about right over a month.`],
       }),
+      ...heatingCards(H, days),
       card({
         wide: true,
         title: "Temperature outside",
@@ -884,7 +946,7 @@ function forecastTab() {
       }) : card({ wide: true, title: "Cost for the next 12 months", empty: "This needs the weather service turned on: house.weather_service in config.yaml." }),
       r ? h("section", { class: "card wide" }, h("h3", {}, "How good are these forecasts?"),
         h("p", { class: "says" }, "Wattson goes back and predicts each past month using only what came before it, then compares."),
-        table({ head: ["", "Months tested", "Typically out by", "Latest month", "On a single day"], rows: [["Gas", r.gas], ["House electricity", r.house]].filter(([, x]) => x).map(([n, x]) => [n, x.months_tested, `${x.typical_miss_percent}%`, `${x.latest_miss_percent > 0 ? "+" : ""}${x.latest_miss_percent}%`, `${num(x.daily_miss_kwh, 1)} kWh`]) }),
+        table({ head: ["", "Months tested", "Typically out by", "Latest month", "On a single day"], rows: [["Gas", r.gas], ["Gas, if it went by temperature alone", o.heating ? r.gas_by_temperature : null], ["House electricity", r.house]].filter(([, x]) => x).map(([n, x]) => [n, x.months_tested, `${x.typical_miss_percent}%`, `${x.latest_miss_percent > 0 ? "+" : ""}${x.latest_miss_percent}%`, `${num(x.typical_daily_miss_kwh ?? x.daily_miss_kwh, 1)} kWh`]) }),
         h("div", { class: "foot" }, h("details", {}, h("summary", {}, "How to read this"),
           h("p", {}, "A plus means it predicted too much. These tests know what the weather turned out to be, so they measure how predictable your habits are. Real forecasts are a little worse, because the weather forecast can be wrong too."),
           h("p", {}, "Over a month, the ups and downs even out. A single day is much harder, so trust the week and month more than tomorrow.")))) : null,
@@ -1483,10 +1545,10 @@ function guide() {
       ["Categories are educated guesses", "Only the car, washing machine and lights are measured or known. Two appliances of similar power can be swapped. Totals are right even when a label isn't."],
       ["Yearly savings assume the rest of the year looks like the data so far", `There are ${H.days.filter((d) => d.e?.gbp != null).length} days with electricity costs. Estimates settle down as a full year builds up.`],
       ["Forecasts assume you carry on as you are", "They know your habits and the weather, not your plans. The Forecast tab shows how far out they have been."],
-      ["Gas forecasts treat each day alone", "A mild day after a cold spell looks high, because the house is still warming up."],
+      H.outlook?.heating?.uses.includes("before") ? null : ["Gas forecasts treat each day alone", "A mild day after a cold spell looks high, because the house is still warming up."],
       ["Appliance sensors can report late", "Some send their energy in one jump, so a use can land in the wrong hour."],
       ["Anyone at home can open this page", "It has no login. The only things it can change are on the Devices tab: which category a device is in, what it feeds, what is linked, and your estimates."],
-    ]),
+    ].filter(Boolean)),
   ];
 }
 

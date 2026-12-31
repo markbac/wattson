@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, tzinfo
+from math import sqrt
 from statistics import mean
 
 from .ledger import Day
@@ -30,6 +31,32 @@ def _typical_hours(days: list[Day]) -> list[float] | None:
 
 def _r(x: float | None, nd: int = 2) -> float | None:
     return None if x is None else round(x, nd)
+
+
+def least_squares(rows: list[list[float]], ys: list[float]) -> tuple[list[float], list[float]] | None:
+    """Coefficients and their standard errors. None if the columns can't be told apart."""
+    n, k = len(rows), len(rows[0])
+    if n <= k + 2:
+        return None
+    a = [[sum(r[i] * r[j] for r in rows) for j in range(k)] for i in range(k)]
+    b = [sum(r[i] * y for r, y in zip(rows, ys, strict=True)) for i in range(k)]
+    # Invert by Gauss-Jordan: the inverse gives the standard errors too.
+    m = [a[i] + [1.0 if i == j else 0.0 for j in range(k)] for i in range(k)]
+    for c in range(k):
+        p = max(range(c, k), key=lambda r: abs(m[r][c]))
+        if abs(m[p][c]) < 1e-9 * max(1.0, abs(a[c][c])):
+            return None
+        m[c], m[p] = m[p], m[c]
+        m[c] = [v / m[c][c] for v in m[c]]
+        for r in range(k):
+            if r != c and m[r][c]:
+                f = m[r][c]
+                m[r] = [x - f * y for x, y in zip(m[r], m[c], strict=True)]
+    inv = [row[k:] for row in m]
+    coef = [sum(inv[i][j] * b[j] for j in range(k)) for i in range(k)]
+    resid = [y - sum(c * x for c, x in zip(coef, r, strict=True)) for r, y in zip(rows, ys, strict=True)]
+    var = sum(e * e for e in resid) / (n - k)
+    return coef, [sqrt(max(0.0, var * inv[i][i])) for i in range(k)]
 
 
 def fit_line(pts: list[tuple[float, float]]) -> dict | None:

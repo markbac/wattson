@@ -6,18 +6,7 @@ from datetime import date, datetime, timedelta
 
 from . import forecast, sun
 from .house import HouseInsights, Insights, hourly, unit_price
-from .weather import Hour
-
-
-def daily_weather(hours: dict[datetime, Hour], tz) -> dict[date, Hour]:
-    out: dict[date, list[Hour]] = {}
-    for t, h in hours.items():
-        out.setdefault(t.astimezone(tz).date(), []).append(h)
-    return {
-        d: Hour(*(sum(getattr(h, f) for h in v) / len(v) for f in ("temp", "wind", "sun")))
-        for d, v in out.items()
-        if len(v) >= 20
-    }
+from .weather import daily_weather
 
 
 def prices(h: HouseInsights) -> forecast.Prices | None:
@@ -56,22 +45,28 @@ def build(h: HouseInsights, now: datetime) -> tuple[Insights, dict]:
 
     w = h.weather
     ahead = {d: [t] for d, t in h.forecast.items()}
+    weather = {}
     if w is not None:
-        ahead |= forecast.by_day(w.temperatures(w.ahead), tz)
+        hours = w.past | w.ahead  # both, because today is part of each
+        weather = daily_weather(hours, tz)
+        coming = forecast.by_day(w.temperatures(hours), tz)
+        ahead |= {d: t for d, t in coming.items() if d >= today}
 
     def normal(d: date) -> list[float]:
         return w.normal(d) if w is not None else []
 
     extra: dict = {
-        "days": forecast.next_days(today, ahead, normal, gas, home, car_recent, temps, daylight, p),
+        "days": forecast.next_days(today, ahead, normal, gas, home, car_recent, temps, daylight, p, weather),
         "year": forecast.year_ahead(today, normal, gas, home, car_recent, temps, daylight, p),
-        "record": forecast.track_record(gas, home, temps, daylight),
+        "record": forecast.track_record(gas, home, temps, daylight, weather),
         "adjusted": forecast.weather_adjusted_change(gas, temps),
         "weather_service": w is not None,
         "prices": {"house": round(p.house, 4), "car": round(p.car, 4), "gas": round(p.gas, 4)},
     }
     if w is not None:
-        extra["drivers"] = forecast.gas_drivers(gas, temps, daily_weather(w.past, tz))
+        past = {d: x for d, x in weather.items() if d < today}
+        extra["drivers"] = forecast.gas_drivers(gas, temps, past)
+        extra["heating"] = forecast.heating_costs(gas, temps, past, p.gas)
         use = {
             t: max(0.0, k - h.charger_kwh(t))
             for t, k in hourly(

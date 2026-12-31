@@ -19,13 +19,14 @@ from .cars import CarLog
 from .config import Settings
 from .devices import DeviceStore, find, over_time, signal_choices, switchables, typical, usage
 from .hastats import HAStats
+from .heating import DayTemps, HeatModel, degree_days
 from .homeassistant import HomeAssistant
 from .ledger import Day
 from .meter import MeterDay, MeterStore
 from .octopus import HalfHour, Octopus
 from .tariff import Rates
 from .timeline import Timeline
-from .weather import OpenMeteo
+from .weather import Hour, OpenMeteo, daily_weather
 
 log = logging.getLogger(__name__)
 HOUR = timedelta(hours=1)
@@ -48,20 +49,12 @@ def _r(x: float | None, nd: int = 2) -> float | None:
     return None if x is None else round(x, nd)
 
 
-DayTemps = dict[date, list[float]]  # outdoor temperatures through each day
-
-
 def day_temperatures(outdoor: dict[datetime, float], tz: tzinfo) -> DayTemps:
     """Hourly temperatures for each local day with a nearly full set of them."""
     by_day: DayTemps = defaultdict(list)
     for t, temp in outdoor.items():
         by_day[t.astimezone(tz).date()].append(temp)
     return {d: v for d, v in by_day.items() if len(v) >= 20}
-
-
-def degree_days(temps: list[float], base: float) -> float:
-    """Heating degree days: how far below ``base`` it was, on average."""
-    return mean(max(0.0, base - t) for t in temps)
 
 
 def unit_price(days: list[MeterDay], n: int = 14) -> float | None:
@@ -111,14 +104,42 @@ def expected_gas(model: dict, temps: list[float]) -> float:
     return model["base"] + model["slope"] * degree_days(temps, model["balance"])
 
 
-def gas_level(model: dict, gas: list[MeterDay], temps: DayTemps, n: int = 28) -> float:
-    """How the house has run lately against its model, to carry forward. Halfway, because in past months going
-    all the way did worse than half."""
-    recent = [d for d in gas if d.day in temps][-n:]
-    expected = sum(expected_gas(model, temps[d.day]) for d in recent)
+def _level(pairs: list[tuple[float, float]], n: int = 28) -> float:
+    """How the house has run lately against its model, to carry forward, from (used, expected) each day. Halfway,
+    because in past months going all the way did worse than half."""
+    recent = pairs[-n:]
+    expected = sum(e for _, e in recent)
     if len(recent) < 14 or expected <= 0:
         return 1.0
-    return max(0.7, min(1.3, 1 + 0.5 * (sum(d.kwh for d in recent) / expected - 1)))
+    return max(0.7, min(1.3, 1 + 0.5 * (sum(k for k, _ in recent) / expected - 1)))
+
+
+def gas_level(model: dict, gas: list[MeterDay], temps: DayTemps) -> float:
+    return _level([(d.kwh, expected_gas(model, temps[d.day])) for d in gas if d.day in temps])
+
+
+class GasForecast:
+    """What a day's gas should be. Goes by temperature, wind speed, sunshine and the day before where the weather
+    service covers the day and those clearly matter to this house; otherwise by temperature alone."""
+
+    def __init__(self, gas: list[MeterDay], temps: DayTemps, weather: dict[date, Hour] | None = None):
+        self.simple = gas_model(gas, temps)
+        self.level = gas_level(self.simple, gas, temps) if self.simple else 1.0
+        self.heat: HeatModel | None = None
+        if self.simple and weather:
+            year = gas[-MODEL_DAYS:]
+            self.heat = HeatModel.fit(year, temps, weather, self.simple["balance"])
+        if self.heat:
+            known = [d for d in gas if d.day in temps and d.day in weather]
+            self.heat_level = _level([(d.kwh, self.heat.expect(d.day, temps, weather)) for d in known])
+
+    def covers(self, d: date, weather: dict[date, Hour] | None) -> bool:
+        return self.heat is not None and bool(weather) and d in weather
+
+    def expect(self, d: date, temps: DayTemps, weather: dict[date, Hour] | None = None) -> float:
+        if self.covers(d, weather):
+            return self.heat_level * self.heat.expect(d, temps, weather)
+        return self.level * expected_gas(self.simple, temps[d])
 
 
 def gas_insights(gas: list[MeterDay], temps: DayTemps, efficiency: float, gas_price: float | None = None) -> Insights:
@@ -420,6 +441,7 @@ def bill_insights(
     today: date,
     bill_day: int,
     gas_price: float | None = None,
+    weather: dict[date, Hour] | None = None,
 ) -> Insights:
     """What this bill will come to, from what is settled and what the weather will do."""
     if len(elec) < 7:
@@ -437,18 +459,16 @@ def bill_insights(
 
     price = gas_price or unit_price(gas)
     g_days = {d.day: d for d in gas}
-    model = gas_model(gas, temps)
+    ahead = GasForecast(gas, temps, weather)
     if len(gas) >= 7 and price:
         recent = [t for d in sorted(temps)[-14:] for t in temps[d]]
         typical = mean(d.kwh for d in gas[-14:])
 
-        level = gas_level(model, gas, temps) if model else 1.0
+        # Measured weather for days not settled yet, then the forecast, then weather like the last fortnight's.
+        outside = dict.fromkeys(period, recent) | {d: [t] for d, t in forecast.items()} | temps
 
         def expected(d: date) -> float:
-            # Measured weather for days not settled yet, then the forecast, then weather like the last fortnight's.
-            if not model:
-                return typical
-            return level * expected_gas(model, temps.get(d) or ([forecast[d]] if d in forecast else recent))
+            return ahead.expect(d, outside, weather) if ahead.simple else typical
 
         g_so_far = sum(
             g_days[d].kwh * price if g_days[d].pence is None else g_days[d].pence for d in period if d in g_days
@@ -462,7 +482,7 @@ def bill_insights(
         "to": period[-1].isoformat(),
         "days_settled": sum(1 for d in period if d in e_days),
         "days_in_period": len(period),
-        "weather_adjusted": "gas" in parts and model is not None,
+        "weather_adjusted": "gas" in parts and ahead.simple is not None,
         **parts,
     }
     before_start, _ = bill_period(start - timedelta(days=1), bill_day)
@@ -689,6 +709,9 @@ class HouseInsights:
                 out[appliance_key(name)] = (seen.pop("cost_gbp"), seen)
             elif found := appliance_insight(self.stats.changes.get(a.energy, {}), prices, self.rates, now):
                 out[appliance_key(name)] = found
-        out |= bill_insights(elec, gas, temps, self._ahead(today), self.rates, today, h.bill_day, self.fixed_gas_p)
+        weather = daily_weather(self.weather.past | self.weather.ahead, tz) if self.weather is not None else None
+        out |= bill_insights(
+            elec, gas, temps, self._ahead(today), self.rates, today, h.bill_day, self.fixed_gas_p, weather
+        )
         out |= carbon_insights(elec, gas, self.stats.means.get(h.carbon_intensity or "", {}), tz)
         return out
