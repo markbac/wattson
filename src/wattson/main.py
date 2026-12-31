@@ -21,7 +21,7 @@ from .ledger import Ledger
 from .meter import MeterStore
 from .meterfeed import MeterFeed
 from .models import Sample
-from .octopus import Octopus
+from .octopus import CHUNK, Octopus
 from .publish import Publisher
 from .tariff import Rates, fetch_rates, half_hour
 from .tariffwatch import TariffWatch
@@ -100,6 +100,23 @@ def plug_steps(
     return sorted(out, key=lambda o: o["t"])
 
 
+def new_readings(octo: Octopus, start: datetime, now: datetime) -> list[Sample]:
+    """Readings since ``start``. The newest are asked for first, and if there are none the rest are left alone:
+    asking for hours of nothing on every poll uses up Octopus's hourly limit."""
+    recent = max(start, now - CHUNK)
+    new = octo.telemetry(recent, now)
+    return octo.telemetry(start, recent) + new if new and recent > start else new
+
+
+def show_freshness(web: Dashboard | None, ledger: Ledger, s) -> None:
+    """Tell the dashboard when the meter was last heard from, so it can say when the live figures are old."""
+    last = ledger.state.last_reading
+    if last is None and ledger.last_ts is not None:  # saved before it was kept: counting stops this far short of it
+        last = (ledger.last_ts + timedelta(minutes=s.settle_minutes)).isoformat()
+    if web is not None:
+        web.put("status", {"last_reading": last, "max_lag_minutes": s.max_lag_minutes})
+
+
 def update_weather(
     tempest: Tempest | TempestListener, wbuf: WeatherBuffer, amb: Ambient, since: datetime, now: datetime
 ) -> None:
@@ -133,7 +150,10 @@ def cycle(
     amb = amb or Ambient(tz, heating_base_c=s.heating_base_c)
     now = datetime.now(UTC)
     fetch_from = (buf.end - OVERLAP) if buf.end else (now - BUFFER)
-    samples = buf.extend(octo.telemetry(fetch_from, now), now)
+    samples = buf.extend(new_readings(octo, fetch_from, now), now)
+    if samples:
+        ledger.state.last_reading = samples[-1].at.isoformat()
+    show_freshness(web, ledger, s)
     if not samples:
         log.info("No readings yet")
         return None
@@ -469,6 +489,8 @@ def main() -> None:
         s.known_loads, s.category_labels = devices.loads(), devices.labels()
         web = Dashboard(s.dashboard.host, s.dashboard.port, timeline, devices, s.dashboard.editable, s.dashboard.names)
         web.put("about", version.about())
+        web.put("days", {"days": timeline.days()})  # there to see even if no reading comes
+        show_freshness(web, ledger, s)
         web.start()
     meter, stats = MeterStore(s.state_dir / "meter.json", tz), HAStats(s.ha_url, s.ha_token)
     feed = MeterFeed(ha, web, tz) if web is not None else None

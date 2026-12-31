@@ -144,6 +144,8 @@ h3 + .legend, h3 + .plot { margin-top: 10px; }
 .go { border: 0; padding: 0; background: none; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; }
 
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+/* The live readings have stopped */
+.card.stale { margin: 0 0 18px; border-left: 4px solid var(--c4); }
 .card > .row { margin: 10px 0 12px; }
 .row .pair { display: flex; flex-wrap: wrap; gap: 8px; margin-right: 12px; }
 .row .label { color: var(--ink-2); margin-right: 4px; }

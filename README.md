@@ -181,6 +181,18 @@ The chart of each device over time comes from Home Assistant's long-term statist
 
 Saving works when the page is opened by IP address, `localhost` or a `.local` name. If you open it by another name, list that name under `dashboard.names`. This stops other websites from changing things through your browser.
 
+#### When the live readings stop
+
+If nothing has come from the Home Mini for `max_lag_minutes`, every tab says since when, and the overview hides the live figures. Meanwhile Wattson asks Octopus only for the newest readings, so it doesn't use up the hourly limit.
+
+Once Octopus's settled half hours arrive, a day or two later, they fill in each day that was missed. The totals and costs are what you are billed. A half hour is too coarse to recognise a kettle or an oven in, so only some of it can be split:
+
+- the car, from Octopus's own figures or else the charger's sensor
+- anything with a category on the Devices tab, from Home Assistant's hourly averages
+- loads on a timer, taken to have run if that much electricity was used
+
+The rest is shown as **Not broken down**. If a day has live readings for part of it, those are kept and only the missing part is filled in. Filled-in days are left out of the averages per category. Nothing is stored, so if 10-second readings turn up later they take over.
+
 #### Filling in past days
 
 The day view and category averages start when you turn the dashboard on. If you have saved 10-second readings (JSON files, each a list of `[time, watts]`), Wattson can work out those days too. Put them in a folder under `data`, then:
@@ -232,7 +244,7 @@ Set `WATTSON_HEARTBEAT_URL` in `.env` to an Uptime Kuma push URL (or another hea
 ## Limits
 
 - Octopus telemetry arrives a few minutes late, and Wattson waits another 10 minutes so each reading has context on both sides. Sensors trail real time by roughly 15 minutes.
-- Octopus skips about one reading in 30. The next reading counts for the time missed, up to a minute. Longer gaps are left out of the totals.
+- Octopus skips about one reading in 30. The next reading counts for the time missed, up to a minute. Longer gaps are left out of the live totals. The dashboard fills them in from settled half hours when they add up to more than a tenth of the day.
 - Loads that never switch off (servers, routers, standby) can only be split by measuring them with plugs.
 - Appliances with the same power draw are told apart by duration, rhythm and time of day, so expect some mislabels.
 - A light's wattage is learned at one brightness, so dimmed lights are counted at their usual level. Lights that always switch together get an equal share of their combined wattage until something tells them apart; the total is right, the split may not be. Give a light `watts` in `config.yaml` if you know it, and it is taken out of the shared steps. LED bulbs under about 5 W are hard to tell from the meter's noise unless switched in a group.

@@ -10,6 +10,7 @@ from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from statistics import mean, median
 
+from . import gaps
 from .appliances import monthly
 from .cars import charges, match
 from .house import (
@@ -321,19 +322,23 @@ def categories(days: list[Day], standing: bool = False) -> dict:
     }
 
 
-def category_trend(days: list[Day], timeline: Timeline | None) -> dict[str, list[dict]]:
-    """kWh and pounds per category for every fully recorded day, and for every hour of the last week."""
+def category_trend(days: list[Day], timeline: Timeline | None, filled: dict | None = None) -> dict[str, list[dict]]:
+    """kWh and pounds per category for every fully recorded day, and for every hour of the last week.
+    Days in ``filled`` come from settled half hours instead."""
+    recorded = [x for day in timeline.days()[-8:] for x in _hours(timeline.read(day))] if timeline else []
+    hours = recorded + gaps.trend_hours(filled or {}, {x["d"] for x in recorded})
+    whole = [
+        {
+            "d": d.day,
+            "kwh": {c: _r(v, 3) for c, v in d.kwh.items()},
+            "gbp": {c: _r(d.pence.get(c, 0.0) / 100, 3) for c in d.kwh},
+        }
+        for d in days
+        if d.samples >= 0.9 * 8640
+    ]
     return {
-        "days": [
-            {
-                "d": d.day,
-                "kwh": {c: _r(v, 3) for c, v in d.kwh.items()},
-                "gbp": {c: _r(d.pence.get(c, 0.0) / 100, 3) for c in d.kwh},
-            }
-            for d in days
-            if d.samples >= 0.9 * 8640
-        ],
-        "hours": [x for day in timeline.days()[-8:] for x in _hours(timeline.read(day))][-168:] if timeline else [],
+        "days": sorted(whole + gaps.trend_days(filled or {}), key=lambda x: x["d"]),
+        "hours": sorted(hours, key=lambda x: x["d"])[-168:],
     }
 
 
@@ -764,6 +769,8 @@ def history(
     tz, house = h.rates.tz, h.s.house
     elec, gas = h.meter.complete_days("electricity"), h.meter.complete_days("gas")
     temps = h.temps(now)
+    loads = h.devices.loads() if h.devices else h.s.known_loads
+    filled = gaps.fill(elec, ledger_days, h.timeline, loads, h.s.rules.scheduled, h.stats.means, h.rates)
     switched = lights(ledger_days, known_lights or {}, h.rates.fallback.peak_p)
     extra = {
         "battery": battery_savings(elec, h.rates),
@@ -772,7 +779,8 @@ def history(
         "year_on_year": {"electricity": year_on_year(elec), "gas": year_on_year(gas)},
         "week": week_shape(elec),
         "categories": categories(ledger_days),
-        "category_trend": category_trend(ledger_days, h.timeline),
+        "category_trend": category_trend(ledger_days, h.timeline, filled),
+        "filled": {day: {k: x[k] for k in ("kwh", "gbp", "slots")} for day, x in filled.items() if x["slots"]},
         "unexplained": unexplained_by_hour(h.timeline),
         "outlook": outlook or {},
         "lights": [x for x in switched if not x.get("signal")],
