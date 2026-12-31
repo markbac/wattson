@@ -370,3 +370,26 @@ def test_about_shows_the_build_date_when_the_build_recorded_it(tmp_path, monkeyp
     assert b'<meta name="nt-app-date" content="2026-12-22" />' in web.page("index.html")
     record.unlink()
     assert b'<meta name="nt-app-date" content="" />' in web.page("index.html")
+
+
+def test_the_page_can_be_installed_as_an_app(tmp_path):
+    site = Dashboard("127.0.0.1", 0, Timeline(tmp_path, UTC))
+    site.start()
+    try:
+        with httpx.Client(base_url=f"http://127.0.0.1:{site.port}") as c:
+            home = c.get("/")
+            assert "manifest-src 'self'" in home.headers["content-security-policy"]
+            assert 'rel="manifest" href="app.webmanifest"' in home.text
+            r = c.get("/app.webmanifest")
+            assert r.headers["content-type"] == "application/manifest+json"
+            app = r.json()
+            assert app["display"] == "standalone" and app["start_url"] == "/"
+            for icon in [*app["icons"], {"src": "/icon-apple-180.png", "sizes": "180x180"}]:
+                png = c.get(icon["src"])
+                assert png.headers["content-type"] == "image/png" and png.content[:4] == b"\x89PNG"
+                size = int.from_bytes(png.content[16:20])
+                assert f"{size}x{size}" == icon["sizes"]
+            tabs = set(re.findall(r"^  (\w+): \{ name:", c.get("/app.js").text, re.M))
+            assert {s["url"].removeprefix("/#") for s in app["shortcuts"]} <= tabs
+    finally:
+        site.close()

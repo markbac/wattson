@@ -143,6 +143,15 @@ The page uses the Neutralino UI kit, the look shared by the Neutralino apps: the
 
 To show it inside Home Assistant, add a **Webpage** dashboard with that address. If you open Home Assistant over HTTPS, the page needs HTTPS too, so put it behind your reverse proxy.
 
+#### On a phone
+
+The page can be installed as an app, with its own icon and no address bar. That needs an HTTPS address, so put Wattson behind your reverse proxy and add the name under `dashboard.names`. Then open it on the phone:
+
+- **Android (Chrome):** ⋮, then **Add to Home screen**, then **Install**
+- **iPhone (Safari):** Share, then **Add to Home Screen**
+
+It shows live data, so it only works where the phone can reach your server: at home, or over a VPN.
+
 #### A small feed for wall displays
 
 `/api/meter.json` is a few numbers for an ESP32 or other small screen, so it needs no Home Assistant token. It passes on what the Octopus Energy integration has, refreshed about once a minute:

@@ -1822,3 +1822,5 @@ route();
 refresh();
 showAbout();
 setInterval(refresh, 60_000);
+// A phone stops the timer while the app is in the background, so catch up when it is opened again.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });

@@ -25,6 +25,12 @@ PAGES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/charts.js": ("charts.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
+    # For installing the page as an app on a phone.
+    "/app.webmanifest": ("app.webmanifest", "application/manifest+json"),
+    "/icon-192.png": ("icon-192.png", "image/png"),
+    "/icon-512.png": ("icon-512.png", "image/png"),
+    "/icon-maskable-512.png": ("icon-maskable-512.png", "image/png"),
+    "/icon-apple-180.png": ("icon-apple-180.png", "image/png"),
     # The shared Neutralino UI kit, copied into web/nt/ by the kit's sync tool. Don't edit those files here.
     "/nt/nt.css": ("nt/nt.css", "text/css; charset=utf-8"),
     "/nt/nt.js": ("nt/nt.js", "text/javascript; charset=utf-8"),
@@ -36,7 +42,7 @@ JSON_TYPE = "application/json; charset=utf-8"
 MOST_BYTES = 2000
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-    "img-src 'self' data:; base-uri 'none'; form-action 'none'",
+    "img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-cache",
